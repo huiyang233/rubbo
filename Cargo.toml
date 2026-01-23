@@ -12,6 +12,19 @@ members = [
     "rubbo-examples",
 ]
 
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Yang Hui <a2409931477@gmail.com>"]
+description = "Rust implementation of Apache Dubbo 3. High-performance RPC framework with Triple protocol."
+license = "MIT"
+repository = "https://github.com/huiyang233/rubbo"
+homepage = "https://github.com/huiyang233/rubbo"
+keywords = ["rpc", "dubbo", "microservices", "triple"]
+categories = ["network-programming", "asynchronous"]
+documentation = "https://docs.rs/rubbo"
+readme = "README.md"
+
 [workspace.dependencies]
 async-trait = "0.1"
 tokio = { version = "1.0", features = ["full"] }
@@ -33,10 +46,10 @@ rand = "0.8"
 nacos-sdk = { version = "0.5", features = ["default"] }
 
 # Internal crates
-rubbo-core = { path = "./rubbo-core", version = "0.1.0" }
-rubbo-registry = { path = "./rubbo-registry", version = "0.1.0" }
-rubbo-serialization = { path = "./rubbo-serialization", version = "0.1.0" , default-features = false }
-rubbo-jsonb = { path = "./rubbo-jsonb", version = "0.1.0" }
-rubbo-macro = { path = "./rubbo-macro", version = "0.1.0" }
-rubbo-rpc = { path = "./rubbo-rpc", version = "0.1.0" }
-rubbo-cluster = { path = "./rubbo-cluster", version = "0.1.0" }
+rubbo-core = { path = "rubbo-core", version = "0.1.0" }
+rubbo-registry = { path = "rubbo-registry", version = "0.1.0" }
+rubbo-serialization = { path = "rubbo-serialization", version = "0.1.0" , default-features = false }
+rubbo-jsonb = { path = "rubbo-jsonb", version = "0.1.0" }
+rubbo-macro = { path = "rubbo-macro", version = "0.1.0" }
+rubbo-rpc = { path = "rubbo-rpc", version = "0.1.0" }
+rubbo-cluster = { path = "rubbo-cluster", version = "0.1.0" }
