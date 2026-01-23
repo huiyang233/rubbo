@@ -1,0 +1,19 @@
+[package]
+name = "rubbo-registry"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rubbo-core = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+nacos-sdk = { workspace = true, optional = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+
+[features]
+default = []
+nacos = ["dep:nacos-sdk"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "macros"] }

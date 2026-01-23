@@ -1,0 +1,11 @@
+[package]
+name = "rubbo-cluster"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rubbo-core = { workspace = true }
+async-trait = { workspace = true }
+tracing = { workspace = true }
+rand = { workspace = true }
+uuid = { workspace = true }

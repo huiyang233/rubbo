@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "rubbo-core",
+    "rubbo-macro",
+    "rubbo-rpc",
+    "rubbo-registry",
+    "rubbo-serialization",
+    "rubbo-jsonb",
+    "rubbo-cluster",
+    "rubbo",
+    "rubbo-examples",
+]
+
+[workspace.dependencies]
+async-trait = "0.1"
+tokio = { version = "1.0", features = ["full"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+bytes = "1.0"
+thiserror = "1.0"
+tracing = "0.1"
+uuid = { version = "1.0", features = ["v4"] }
+tonic = "0.12"
+prost = "0.13"
+http = "1.1"
+hyper = { version = "1.4", features = ["full"] }
+hyper-util = { version = "0.1", features = ["full"] }
+tower = { version = "0.4", features = ["full"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+futures = "0.3"
+rand = "0.8"
+nacos-sdk = { version = "0.5", features = ["default"] }
+
+# Internal crates
+rubbo-core = { path = "./rubbo-core", version = "0.1.0" }
+rubbo-registry = { path = "./rubbo-registry", version = "0.1.0" }
+rubbo-serialization = { path = "./rubbo-serialization", version = "0.1.0" , default-features = false }
+rubbo-jsonb = { path = "./rubbo-jsonb", version = "0.1.0" }
+rubbo-macro = { path = "./rubbo-macro", version = "0.1.0" }
+rubbo-rpc = { path = "./rubbo-rpc", version = "0.1.0" }
+rubbo-cluster = { path = "./rubbo-cluster", version = "0.1.0" }

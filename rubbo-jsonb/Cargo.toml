@@ -1,0 +1,11 @@
+[package]
+name = "rubbo-jsonb"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = "1.0"
+bytes = "1.0"
+byteorder = "1.4"
+tracing = { workspace = true }

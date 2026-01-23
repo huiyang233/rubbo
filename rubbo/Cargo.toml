@@ -1,0 +1,27 @@
+[package]
+name = "rubbo"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["fastjson"]
+fastjson = ["rubbo-serialization/fastjson"]
+fastjson2 = ["rubbo-serialization/fastjson2"]
+hessian2 = ["rubbo-serialization/hessian2"]
+
+[dependencies]
+rubbo-core = { workspace = true }
+rubbo-rpc = { workspace = true }
+rubbo-registry = { workspace = true, features = ["nacos"] }
+rubbo-serialization = { workspace = true, default-features = false }
+rubbo-macro = { workspace = true }
+rubbo-cluster = { workspace = true }
+tokio = { workspace = true }
+log = "0.4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+tracing.workspace = true
+tracing-subscriber = "0.3.22"
+futures.workspace = true
+local-ip-address = "0.6.9"

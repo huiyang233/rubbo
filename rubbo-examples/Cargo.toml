@@ -1,0 +1,19 @@
+[package]
+name = "rubbo-examples"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rubbo = { path = "../rubbo" ,features = ["hessian2", "fastjson2"]}
+rubbo-core = { path = "../rubbo-core" }
+rubbo-rpc = { path = "../rubbo-rpc" }
+rubbo-registry = { path = "../rubbo-registry", features = ["nacos"] }
+rubbo-serialization = { path = "../rubbo-serialization", features = ["fastjson"] }
+tokio = { workspace = true, features = ["full"] }
+tracing = { workspace = true }
+tracing-subscriber = "0.3"
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
