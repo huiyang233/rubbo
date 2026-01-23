@@ -45,6 +45,8 @@ trait HelloService {
 实现服务并启动 Provider：
 
 ```rust
+use rubbo::{ProviderBuilder, Registry, Protocol, Serialize};
+
 struct HelloServiceImpl;
 
 #[rubbo::service_impl(group = "test_group", version = "1.0.0", name = "com.example.HelloService")]
@@ -56,9 +58,15 @@ impl HelloService for HelloServiceImpl {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    tracing_subscriber::fmt::init();
+
     rubbo::ProviderBuilder::new()
         .service(HelloServiceImpl)
-        .registry(rubbo::Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
+        .application("rubbo-provider-example")
+        .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
+        .protocol(Protocol::Triple)
+        .serialization(Serialize::Fastjson2)
+        .port(50051)
         .start()
         .await?;
     Ok(())
@@ -70,6 +78,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 创建 Consumer 以调用服务：
 
 ```rust
+use rubbo::{ConsumerBuilder, Registry};
+
 #[rubbo::reference(interface_name = "com.example.HelloService", version = "1.0.0", group = "test_group")]
 trait HelloService {
     async fn say_hello(&self, name: String) -> String;
@@ -77,8 +87,11 @@ trait HelloService {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let consumer = rubbo::ConsumerBuilder::new()
-        .registry("nacos://127.0.0.1:8848")
+    tracing_subscriber::fmt::init();
+
+    let consumer = ConsumerBuilder::new()
+        .application("rubbo-consumer-example")
+        .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
         .reference::<dyn HelloService>()
         .build()
         .await?;
