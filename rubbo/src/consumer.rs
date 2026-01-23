@@ -24,6 +24,12 @@ pub struct ConsumerBuilder {
     references: Vec<ServiceMetadata>,
 }
 
+impl Default for ConsumerBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ConsumerBuilder {
     pub fn new() -> Self {
         Self {
@@ -66,10 +72,10 @@ impl ConsumerBuilder {
 
     pub async fn build(self) -> Result<Consumer> {
         let registry = if let Some(Registry::Nacos(addr)) = &self.registry_config {
-             let addr = if addr.starts_with("nacos://") {
-                 &addr["nacos://".len()..]
+             let addr = if let Some(stripped) = addr.strip_prefix("nacos://") {
+                 stripped
              } else {
-                 &addr
+                 addr
              };
              
              let (host, port) = if let Some((h, p)) = addr.split_once(':') {
@@ -113,12 +119,11 @@ impl ConsumerBuilder {
                         debug!("Found {} providers for {}", list.len(), meta.interface_name);
                         
                         // Sniff serialization from provider
-                        if let Some(invoker) = list.first() {
-                            if let Some(s) = invoker.url().get_param("serialization") {
+                        if let Some(invoker) = list.first()
+                            && let Some(s) = invoker.url().get_param("serialization") {
                                 debug!("Detected serialization from provider: {}", s);
                                 url.add_param("serialization", s);
                             }
-                        }
                         
                         break;
                     }
@@ -181,10 +186,12 @@ impl Consumer {
 
 // --- Helper Structs ---
 
+type SharedInvokers = Arc<RwLock<Vec<Arc<Box<dyn Invoker>>>>>;
+
 struct RegistryDirectory {
     url: Url,
     registry: Arc<dyn RegistryTrait>,
-    invokers: Arc<RwLock<Vec<Arc<Box<dyn Invoker>>>>>,
+    invokers: SharedInvokers,
     protocol: Protocol,
 }
 

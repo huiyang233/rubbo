@@ -105,7 +105,7 @@ impl Invoker for TripleInvoker {
         let serialize_type = if let Some(s) = self.url.get_param("serialization") {
              s.clone()
         } else {
-            return Err(Error::Serialization(serde_json::Error::custom(format!("Unsupported serialization type"))));
+            return Err(Error::Serialization(serde_json::Error::custom("Unsupported serialization type".to_string())));
         };
 
         // Validate serialization type
@@ -143,11 +143,10 @@ impl Invoker for TripleInvoker {
         
         // Add Dubbo Triple headers
         let metadata = request.metadata_mut();
-        if !req.version.is_empty() {
-             if let Ok(val) = tonic::metadata::MetadataValue::try_from(req.version.as_str()) {
+        if !req.version.is_empty()
+             && let Ok(val) = tonic::metadata::MetadataValue::try_from(req.version.as_str()) {
                  metadata.insert("tri-service-version", val);
              }
-        }
         // Group is not explicitly in Request struct, usually in context or Nacos url?
         // For now, let's check context for group, or default to DEFAULT_GROUP if not present
         let group = req.context.attachments.get("group").map(|s| s.as_str()).unwrap_or("DEFAULT_GROUP");
@@ -156,13 +155,12 @@ impl Invoker for TripleInvoker {
         }
 
         // Trace ID propagation
-        if let Some(trace_id) = req.context.attachments.get("trace_id") {
-             if let Ok(val) = tonic::metadata::MetadataValue::try_from(trace_id.as_str()) {
+        if let Some(trace_id) = req.context.attachments.get("trace_id")
+             && let Ok(val) = tonic::metadata::MetadataValue::try_from(trace_id.as_str()) {
                  metadata.insert("tri-trace-traceid", val.clone());
                  // Also support standard traceparent or other headers if needed
                  metadata.insert("trace-id", val);
              }
-        }
 
         let response = grpc_client.unary(request, path, codec).await;
         
@@ -221,7 +219,7 @@ impl Service<http::Request<hyper::body::Incoming>> for TripleServer {
              let parts: Vec<&str> = path.split('/').collect();
              
              // Simple path parsing logic
-             let start_idx = if parts.get(0).map(|s: &&str| s.is_empty()).unwrap_or(false) { 1 } else { 0 };
+             let start_idx = if parts.first().map(|s: &&str| s.is_empty()).unwrap_or(false) { 1 } else { 0 };
              
              if parts.len() < start_idx + 2 {
                  return Ok(http::Response::builder().status(404).body(tonic::body::empty_body()).unwrap());
@@ -288,11 +286,10 @@ impl UnaryService<Vec<u8>> for GenericUnaryService {
             }
 
             // Extract Trace ID
-            if let Some(val) = metadata.get("tri-trace-traceid").or_else(|| metadata.get("trace-id")) {
-                if let Ok(trace_id) = val.to_str() {
+            if let Some(val) = metadata.get("tri-trace-traceid").or_else(|| metadata.get("trace-id"))
+                && let Ok(trace_id) = val.to_str() {
                     context.attachments.insert("trace_id".to_string(), trace_id.to_string());
                 }
-            }
 
             let req = Request {
                 service_name,

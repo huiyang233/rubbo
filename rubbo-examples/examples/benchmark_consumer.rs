@@ -61,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         let duration = req_start.elapsed().as_micros() as usize;
                         latency_clone.fetch_add(duration, Ordering::Relaxed);
                     }
-                    Err(e) => {
+                    Err(_e) => {
                         // eprintln!("Error: {:?}", e); // Minimize printing
                         error_clone.fetch_add(1, Ordering::Relaxed);
                     }

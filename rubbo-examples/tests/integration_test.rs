@@ -104,12 +104,9 @@ async fn test_triple_integration() {
         tokio::select! {
             Some(change) = stream.next() => {
                 println!("Received change: {:?}", change);
-                match change {
-                    InstanceChange::Upsert { url } => {
-                        target_url = Some(url);
-                        break;
-                    }
-                    _ => {}
+                if let InstanceChange::Upsert { url } = change {
+                    target_url = Some(url);
+                    break;
                 }
             }
             _ = &mut timeout => {

@@ -2,7 +2,7 @@ use rubbo_jsonb::{to_vec, from_slice};
 
 #[test]
 fn test_f32() {
-    let v: f32 = 3.14;
+    let v: f32 = 1.2345;
     let bytes = to_vec(&v).unwrap();
     // 0xb7 = BC_FLOAT
     assert_eq!(bytes[0], 0xb7); 

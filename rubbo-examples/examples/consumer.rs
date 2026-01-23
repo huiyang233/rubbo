@@ -11,6 +11,7 @@ struct HelloArgs{
 
 #[rubbo::reference(interface_name = "com.example.HelloService", version = "1.0.0", group = "test_group", timeout = 3000)]
 trait HelloService {
+    #[allow(dead_code)]
     async fn test_hello(&self, name: String, args: HelloArgs,i:i32,integer:i32) -> String;
     async fn test_float(&self, f: f32, floatt: f32) -> HelloArgs;
 }
@@ -33,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("Invoking...");
     for i in 0..10 {
-        let name = format!("Rubbo Consumer {}", i);
+        let _name = format!("Rubbo Consumer {}", i);
     
         // let response = hello_service.test_hello(name.clone(), HelloArgs{name: name.clone()},i,i32::MAX).await?;
         let response = hello_service.test_float(1.1, 2.0).await?;

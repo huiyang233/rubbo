@@ -52,12 +52,12 @@ impl<'de> Deserializer<'de> {
             } else {
                 Ok(b as i32)
             }
-        } else if b >= BC_INT32_BYTE_MIN && b <= BC_INT32_BYTE_MAX { // 0x30 - 0x3f
+        } else if (BC_INT32_BYTE_MIN..=BC_INT32_BYTE_MAX).contains(&b) { // 0x30 - 0x3f
             // 2 bytes. -2048 to 2047.
             let b1 = self.next_byte()?;
             let offset = (((b - 0x30) as i32) << 8) | (b1 as i32);
             Ok(offset - 2048)
-        } else if b >= BC_INT32_SHORT_MIN && b <= BC_INT32_SHORT_MAX { // 0x40 - 0x47
+        } else if (BC_INT32_SHORT_MIN..=BC_INT32_SHORT_MAX).contains(&b) { // 0x40 - 0x47
             // 3 bytes. -262144 to 262143.
             let b1 = self.next_byte()?;
             let b2 = self.next_byte()?;
@@ -76,7 +76,7 @@ impl<'de> Deserializer<'de> {
         let b = self.next_byte()?;
         match b {
             BC_INT64_NUM_MIN..=BC_INT64_NUM_MAX => { // 0xd8 - 0xef
-                 Ok((b as i64) - 0xd8 as i64 - 8)
+                 Ok((b as i64) - 0xd8_i64 - 8)
             },
             BC_INT64_BYTE_MIN..=BC_INT64_BYTE_MAX => { // 0xc8 - 0xd7
                  let b1 = self.next_byte()?;
@@ -185,7 +185,7 @@ where
     Ok(t)
 }
 
-impl<'de, 'a> de::Deserializer<'de> for &'a mut Deserializer<'de> {
+impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
     type Error = Error;
 
     fn deserialize_any<V>(self, visitor: V) -> Result<V::Value>
@@ -263,7 +263,7 @@ impl<'de, 'a> de::Deserializer<'de> for &'a mut Deserializer<'de> {
 
                 self.position += 1;
                 // Skip type name
-                if let Err(_) = self.skip_string() {
+                if self.skip_string().is_err() {
                      return Err(Error::UnsupportedType("TypedAny type name must be string".to_string()));
                 }
 
@@ -291,7 +291,7 @@ impl<'de, 'a> de::Deserializer<'de> for &'a mut Deserializer<'de> {
                  let b = self.peek()?;
                  match b {
                     0x49..=0x78 | BC_STR_ASCII | BC_STR_UTF8 => {
-                        let len = if b >= BC_STR_ASCII_FIX_MIN && b <= BC_STR_ASCII_FIX_MAX {
+                        let len = if (BC_STR_ASCII_FIX_MIN..=BC_STR_ASCII_FIX_MAX).contains(&b) {
                              self.position += 1;
                              (b - BC_STR_ASCII_FIX_MIN) as usize
                         } else {
@@ -677,8 +677,8 @@ impl<'a, 'de> de::MapAccess<'de> for MapAccess<'a, 'de> {
         let b = self.de.peek()?;
         let is_integer = matches!(b, 0xf0..=0xff | 0x00..=0x2f | 0x30..=0x3f | 0x40..=0x47 | BC_INT32);
         
-        if is_integer {
-             if let Ok(next_b) = self.de.peek_offset(1) {
+        if is_integer
+             && let Ok(next_b) = self.de.peek_offset(1) {
                  // Valid Field Boundaries: String (Key), 0x7f (Marker), BC_OBJECT_END
                  let is_boundary = matches!(next_b, 
                      0x49..=0x78 | BC_STR_ASCII | BC_STR_UTF8 | BC_REFERENCE | // String
@@ -691,7 +691,6 @@ impl<'a, 'de> de::MapAccess<'de> for MapAccess<'a, 'de> {
                       self.de.read_i32()?; // Consume marker
                   }
              }
-        }
 
         seed.deserialize(&mut *self.de)
     }

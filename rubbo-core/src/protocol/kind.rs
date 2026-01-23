@@ -3,17 +3,14 @@ use std::str::FromStr;
 use crate::error::{Error, Result};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Default)]
 pub enum ProtocolKind {
+    #[default]
     Triple,
     Dubbo,
     Unknown(String),
 }
 
-impl Default for ProtocolKind {
-    fn default() -> Self {
-        ProtocolKind::Triple
-    }
-}
 
 impl FromStr for ProtocolKind {
     type Err = Error;

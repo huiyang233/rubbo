@@ -35,7 +35,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Initialize Consumer to get NextService stub
     let consumer = ConsumerBuilder::new()
         .application("rubbo-intermediate-provider")
-        .registry("nacos://127.0.0.1:8848")
+        .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
         .reference::<dyn NextService>()
         .build()
         .await?;

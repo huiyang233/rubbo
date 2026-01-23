@@ -10,6 +10,7 @@ struct HelloArgs {
 }
 
 // For testing loose typing if needed
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, PartialEq)]
 struct HelloArgsLoose {
     #[serde(default)]

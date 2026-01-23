@@ -1,4 +1,4 @@
-use rubbo::ConsumerBuilder;
+use rubbo::{ConsumerBuilder, Registry};
 use rubbo::cluster::RandomLoadBalance;
 
 #[rubbo::reference(interface_name = "com.example.HelloService", version = "1.0.0", group = "test_group")]
@@ -13,7 +13,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Explicitly configure RandomLoadBalance
     let consumer = ConsumerBuilder::new()
         .application("rubbo-consumer-custom-lb")
-        .registry("nacos://127.0.0.1:8848")
+        .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
         .load_balance(RandomLoadBalance) // Use Random instead of default RoundRobin
         .reference::<dyn HelloService>()
         .build()

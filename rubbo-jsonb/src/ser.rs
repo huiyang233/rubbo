@@ -15,7 +15,7 @@ where
     Ok(serializer.output)
 }
 
-impl<'a> ser::Serializer for &'a mut Serializer {
+impl ser::Serializer for &mut Serializer {
     type Ok = ();
     type Error = Error;
 
@@ -41,13 +41,13 @@ impl<'a> ser::Serializer for &'a mut Serializer {
     }
 
     fn serialize_i32(self, v: i32) -> Result<()> {
-        if v >= -16 && v <= 47 {
+        if (-16..=47).contains(&v) {
             // 0xf0 (-16) .. 0xff (-1) .. 0x00 (0) .. 0x2f (47)
             // if v >= 0, code is v
             // if v < 0, code is v + 0x100 (e.g. -1 + 256 = 255 = 0xff)
             // Basically v as u8
             self.output.push(v as u8);
-        } else if v >= -2048 && v <= 2047 {
+        } else if (-2048..=2047).contains(&v) {
             // 0x30 ~ 0x3f
             // v = (b0 - 0x30) << 8 + b1 + (-2048) ? No.
             // Spec says:
@@ -63,7 +63,7 @@ impl<'a> ser::Serializer for &'a mut Serializer {
             let b1 = (offset & 0xff) as u8;
             self.output.push(b0);
             self.output.push(b1);
-        } else if v >= -262144 && v <= 262143 {
+        } else if (-262144..=262143).contains(&v) {
             // 0x40 ~ 0x47
             // Offset = v + 262144. Range 0 to 524287 (19 bits).
             // Spec says 3 bytes. 1 byte opcode + 2 bytes data.
@@ -91,7 +91,7 @@ impl<'a> ser::Serializer for &'a mut Serializer {
         
         // Spec for INT64:
         // -8 ~ 15: 0xd8 ~ 0xef
-        if v >= -8 && v <= 15 {
+        if (-8..=15).contains(&v) {
              // -8 -> 0xd8. Offset = v + 8.
              // Code = 0xd8 + offset = 0xd8 + v + 8.
              self.output.push((0xd8 + v + 8) as u8);
@@ -310,7 +310,7 @@ impl<'a> ser::Serializer for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeSeq for &'a mut Serializer {
+impl ser::SerializeSeq for &mut Serializer {
     type Ok = ();
     type Error = Error;
 
@@ -326,7 +326,7 @@ impl<'a> ser::SerializeSeq for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeTuple for &'a mut Serializer {
+impl ser::SerializeTuple for &mut Serializer {
     type Ok = ();
     type Error = Error;
 
@@ -342,7 +342,7 @@ impl<'a> ser::SerializeTuple for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeTupleStruct for &'a mut Serializer {
+impl ser::SerializeTupleStruct for &mut Serializer {
     type Ok = ();
     type Error = Error;
 
@@ -358,7 +358,7 @@ impl<'a> ser::SerializeTupleStruct for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeTupleVariant for &'a mut Serializer {
+impl ser::SerializeTupleVariant for &mut Serializer {
     type Ok = ();
     type Error = Error;
 
@@ -374,7 +374,7 @@ impl<'a> ser::SerializeTupleVariant for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeMap for &'a mut Serializer {
+impl ser::SerializeMap for &mut Serializer {
     type Ok = ();
     type Error = Error;
 
@@ -398,7 +398,7 @@ impl<'a> ser::SerializeMap for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeStruct for &'a mut Serializer {
+impl ser::SerializeStruct for &mut Serializer {
     type Ok = ();
     type Error = Error;
 
@@ -418,7 +418,7 @@ impl<'a> ser::SerializeStruct for &'a mut Serializer {
     }
 }
 
-impl<'a> ser::SerializeStructVariant for &'a mut Serializer {
+impl ser::SerializeStructVariant for &mut Serializer {
     type Ok = ();
     type Error = Error;
 

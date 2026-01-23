@@ -26,6 +26,12 @@ pub struct RoundRobinLoadBalance {
     index: AtomicUsize,
 }
 
+impl Default for RoundRobinLoadBalance {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RoundRobinLoadBalance {
     pub fn new() -> Self {
         Self {

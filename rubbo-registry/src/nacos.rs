@@ -60,28 +60,26 @@ impl NamingEventListener for RegistryEventListener {
 
         // Find added
         for u in &current_urls {
-            if !last.contains(u) {
-                if let Err(e) = tx.try_send(InstanceChange::Upsert { url: u.clone() }) {
+            if !last.contains(u)
+                && let Err(e) = tx.try_send(InstanceChange::Upsert { url: u.clone() }) {
                     if e.is_full() {
                         tracing::warn!("Channel full, dropping Upsert event for service {}", self.service_name);
                     } else {
                         tracing::warn!("Channel closed for service {}", self.service_name);
                     }
                 }
-            }
         }
         
         // Find removed
         for u in last.iter() {
-            if !current_urls.contains(u) {
-                if let Err(e) = tx.try_send(InstanceChange::Remove { url: u.clone() }) {
+            if !current_urls.contains(u)
+                && let Err(e) = tx.try_send(InstanceChange::Remove { url: u.clone() }) {
                     if e.is_full() {
                         tracing::warn!("Channel full, dropping Remove event for service {}", self.service_name);
                     } else {
                         tracing::warn!("Channel closed for service {}", self.service_name);
                     }
                 }
-            }
         }
         
         *last = current_urls;
@@ -98,10 +96,12 @@ impl Registry for NacosRegistry {
         let service_name = format!("providers:{}:{}:{}", interface, version, dubbo_group);
         let group = "DEFAULT_GROUP".to_string(); // Nacos group is always DEFAULT_GROUP for Dubbo 2.x compat
         
-        let mut instance = ServiceInstance::default();
-        instance.ip = url.host.clone();
-        instance.port = url.port as i32;
-        instance.metadata = url.parameters.clone().into_iter().collect();
+        let instance = ServiceInstance {
+            ip: url.host.clone(),
+            port: url.port as i32,
+            metadata: url.parameters.clone().into_iter().collect(),
+            ..Default::default()
+        };
 
         self.naming_service.register_instance(service_name, Some(group), instance).await
             .map_err(|e| Error::Registry(format!("Nacos register error: {}", e)))?;
@@ -117,10 +117,12 @@ impl Registry for NacosRegistry {
         let service_name = format!("providers:{}:{}:{}", interface, version, dubbo_group);
         let group = "DEFAULT_GROUP".to_string();
         
-        let mut instance = ServiceInstance::default();
-        instance.ip = url.host.clone();
-        instance.port = url.port as i32;
-        instance.metadata = url.parameters.clone().into_iter().collect();
+        let instance = ServiceInstance {
+            ip: url.host.clone(),
+            port: url.port as i32,
+            metadata: url.parameters.clone().into_iter().collect(),
+            ..Default::default()
+        };
 
         self.naming_service.deregister_instance(service_name, Some(group), instance).await
             .map_err(|e| Error::Registry(format!("Nacos unregister error: {}", e)))?;

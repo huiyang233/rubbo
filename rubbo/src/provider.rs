@@ -37,6 +37,12 @@ pub struct ProviderBuilder {
     bind_port: Option<u16>,
 }
 
+impl Default for ProviderBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ProviderBuilder {
     pub fn new() -> Self {
         Self {
@@ -188,8 +194,8 @@ impl ProviderBuilder {
         // Register
         if let Some(Registry::Nacos(addr)) = self.registry_config {
              // Parse addr "nacos://ip:port"
-             let addr = if addr.starts_with("nacos://") {
-                 &addr["nacos://".len()..]
+             let addr = if let Some(stripped) = addr.strip_prefix("nacos://") {
+                 stripped
              } else {
                  &addr
              };

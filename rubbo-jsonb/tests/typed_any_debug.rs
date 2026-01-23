@@ -2,6 +2,7 @@
 use rubbo_jsonb::de::from_slice;
 use serde::Deserialize;
 
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, PartialEq)]
 struct HelloArgs {
     name: String,

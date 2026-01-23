@@ -4,13 +4,11 @@ pub fn to_camel_case(s: &str) -> String {
     for c in s.chars() {
         if c == '_' {
             next_cap = true;
+        } else if next_cap {
+            result.push(c.to_ascii_uppercase());
+            next_cap = false;
         } else {
-            if next_cap {
-                result.push(c.to_ascii_uppercase());
-                next_cap = false;
-            } else {
-                result.push(c);
-            }
+            result.push(c);
         }
     }
     result
