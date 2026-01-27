@@ -2,7 +2,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::{parse_macro_input, ItemTrait};
 use crate::args::ServiceArgs;
-use crate::utils::to_camel_case;
+use crate::utils::{to_camel_case, get_java_signature};
 
 pub fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
     let args = parse_macro_input!(args as ServiceArgs);
@@ -29,7 +29,7 @@ pub fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
             let method_name_str = method_name.to_string();
             let camel_case_name = to_camel_case(&method_name_str);
             
-            let inputs = &method.sig.inputs;
+            let inputs = &mut method.sig.inputs;
             let original_output = &method.sig.output;
             
             // Capture original return type for proxy generation
@@ -66,15 +66,62 @@ pub fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
             // Collect argument names and types
             let mut args_pats = Vec::new();
             let mut args_types = Vec::new();
+            let mut args_java_types = Vec::new();
 
-            for input in inputs.iter().skip(1) { // Skip &self
+            for input in inputs.iter_mut().skip(1) { // Skip &self
                 match input {
                     syn::FnArg::Typed(pat_type) => {
-                        args_pats.push(&pat_type.pat);
-                        args_types.push(&pat_type.ty);
+                        // Extract attributes
+                        let mut java_type = None;
+                        let mut keep_attrs = Vec::new();
+                        
+                        for attr in &pat_type.attrs {
+                            if attr.path().is_ident("rubbo") {
+                                // Parse #[rubbo(type = "value")]
+                                let _ = attr.parse_nested_meta(|meta| {
+                                    if meta.path.is_ident("type") {
+                                        let value = meta.value()?;
+                                        let s: syn::LitStr = value.parse()?;
+                                        java_type = Some(s.value());
+                                        Ok(())
+                                    } else {
+                                        Err(meta.error("unsupported attribute"))
+                                    }
+                                });
+                            } else {
+                                keep_attrs.push(attr.clone());
+                            }
+                        }
+                        pat_type.attrs = keep_attrs;
+
+                        args_pats.push(pat_type.pat.clone()); // Clone pat because we are borrowing mutable inputs
+                        args_types.push(pat_type.ty.clone()); // Clone ty
+                        args_java_types.push(java_type);
                     },
                     _ => panic!("Method {} must have typed arguments", method_name_str),
                 }
+            }
+            
+            // Generate arg_types string
+            let package_name = if let Some(idx) = interface_name.rfind('.') {
+                &interface_name[0..idx]
+            } else {
+                ""
+            };
+            let mut signature_string = String::new();
+            for (i, ty) in args_types.iter().enumerate() {
+                 if let Some(java_type) = &args_java_types[i] {
+                     // Use manually specified type
+                     if java_type.starts_with("L") && java_type.ends_with(";") {
+                         signature_string.push_str(java_type);
+                     } else {
+                         // Convert class name to signature
+                         let path = java_type.replace('.', "/");
+                         signature_string.push_str(&format!("L{};", path));
+                     }
+                 } else {
+                     signature_string.push_str(&get_java_signature(ty, package_name));
+                 }
             }
 
             // Generate serialization logic for each argument
@@ -107,6 +154,8 @@ pub fn expand(args: TokenStream, input: TokenStream) -> TokenStream {
                        #camel_case_name.to_string(), 
                    );
                    req.service_name = #interface_name.to_string();
+                   req.version = #version.to_string();
+                   req.arg_types = #signature_string.to_string();
                    req.args = args_vec;
                    
                    req.context.attachments.insert("serialization".to_string(), serialization_name.to_string());

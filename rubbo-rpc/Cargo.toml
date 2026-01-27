@@ -14,7 +14,7 @@ authors = { workspace = true }
 [dependencies]
 rubbo-core = { workspace = true }
 rubbo-macro = { workspace = true }
-rubbo-serialization = { workspace = true }
+rubbo-serialization = { workspace = true, features = ["hessian2"] }
 tonic = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true }
@@ -27,6 +27,11 @@ tower = { workspace = true }
 bytes = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+dashmap = "6.1.0"
+tokio-util.workspace = true
+flume = "0.12.0"
+erased-serde = "0.4.9"
+futures.workspace = true
 
 [build-dependencies]
 tonic-build = "0.10"

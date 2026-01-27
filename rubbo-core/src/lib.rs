@@ -12,7 +12,7 @@ pub use url::{Url, RpcUrl};
 pub use registry_url::RegistryUrl;
 pub use rpc::*;
 
-pub trait RubboService {
+pub trait RubboService: Send + Sync {
     fn to_invoker(self: Box<Self>, url: Url) -> std::sync::Arc<Box<dyn Invoker>>;
     fn interface_name(&self) -> String;
     fn methods(&self) -> String;

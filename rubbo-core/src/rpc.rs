@@ -16,6 +16,7 @@ pub struct Request {
     pub service_name: String,
     pub method_name: String,
     pub version: String,
+    pub arg_types: String, // Java type signature (e.g., "Ljava/lang/String;")
     pub args: Vec<Vec<u8>>, // Serialized arguments
     pub context: RpcContext,
 }
@@ -26,6 +27,7 @@ impl Request {
             service_name: String::new(),
             method_name,
             version: "0.0.0".to_string(),
+            arg_types: String::new(),
             args: Vec::new(),
             context: RpcContext::default(),
         }

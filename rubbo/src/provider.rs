@@ -1,7 +1,7 @@
 use crate::common::{Registry, Serialize};
 use rubbo_core::{Url, RegistryUrl, RubboService, Invoker, RpcProtocol, ProtocolKind as Protocol};
-use rubbo_rpc::TripleProtocol;
-use rubbo_registry::{Registry as RegistryTrait, NacosRegistry};
+use rubbo_rpc::{TripleProtocol, DubboProtocol};
+use rubbo_registry::{Registry as RegistryTrait, NacosRegistry, ZookeeperRegistry};
 use rubbo_cluster::{FilterChain, AccessLogFilter};
 use rubbo_core::Result;
 use std::collections::HashMap;
@@ -186,33 +186,53 @@ impl ProviderBuilder {
                  let protocol = TripleProtocol;
                  protocol.export(final_invoker).await.map_err(|e| rubbo_core::Error::Other(format!("Failed to export service: {}", e)))?;
              }
+             Protocol::Dubbo => {
+                 let protocol = DubboProtocol;
+                 protocol.export(final_invoker).await.map_err(|e| rubbo_core::Error::Other(format!("Failed to export service: {}", e)))?;
+             }
              _ => return Err(rubbo_core::Error::Protocol(format!("Unsupported protocol: {:?}", protocol_kind))),
         }
         
         debug!("Server started on port {}", port);
         
         // Register
-        if let Some(Registry::Nacos(addr)) = self.registry_config {
-             // Parse addr "nacos://ip:port"
-             let addr = if let Some(stripped) = addr.strip_prefix("nacos://") {
-                 stripped
-             } else {
-                 &addr
-             };
-             
-             let (host, port) = if let Some((h, p)) = addr.split_once(':') {
-                 (h, p.parse::<u16>().unwrap_or(8848))
-             } else {
-                 (addr, 8848)
-             };
-             
-             let registry_url = RegistryUrl::new("nacos", host, port);
-             let registry = NacosRegistry::new(&registry_url).map_err(|e| rubbo_core::Error::Registry(format!("Failed to create Nacos registry: {}", e)))?;
-             
-             for url in registration_urls {
-                 registry.register(url.clone()).await.map_err(|e| rubbo_core::Error::Registry(format!("Failed to register service: {}", e)))?;
-                 debug!("Service registered to Nacos: {}", url.path);
-             }
+        match self.registry_config {
+            Some(Registry::Nacos(addr)) => {
+                 // Parse addr "nacos://ip:port"
+                 let addr = if let Some(stripped) = addr.strip_prefix("nacos://") {
+                     stripped
+                 } else {
+                     &addr
+                 };
+                 
+                 let (host, port) = if let Some((h, p)) = addr.split_once(':') {
+                     (h, p.parse::<u16>().unwrap_or(8848))
+                 } else {
+                     (addr, 8848)
+                 };
+                 
+                 let registry_url = RegistryUrl::new("nacos", host, port);
+                 let registry = NacosRegistry::new(&registry_url).map_err(|e| rubbo_core::Error::Registry(format!("Failed to create Nacos registry: {}", e)))?;
+                 
+                 for url in registration_urls {
+                     registry.register(url.clone()).await.map_err(|e| rubbo_core::Error::Registry(format!("Failed to register service: {}", e)))?;
+                     debug!("Service registered to Nacos: {}", url.path);
+                 }
+            },
+            Some(Registry::Zookeeper(addr)) => {
+                 let addr = if let Some(stripped) = addr.strip_prefix("zookeeper://") {
+                     stripped
+                 } else {
+                     &addr
+                 };
+                 let registry = ZookeeperRegistry::new(addr).map_err(|e| rubbo_core::Error::Registry(format!("Failed to create Zookeeper registry: {}", e)))?;
+                 
+                 for url in registration_urls {
+                     registry.register(url.clone()).await.map_err(|e| rubbo_core::Error::Registry(format!("Failed to register service: {}", e)))?;
+                     debug!("Service registered to Zookeeper: {}", url.path);
+                 }
+            },
+            None => {}
         }
         
         tokio::signal::ctrl_c().await?;

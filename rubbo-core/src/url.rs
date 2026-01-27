@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use serde::{Serialize, Deserialize};
 use std::str::FromStr;
 use crate::protocol::kind::ProtocolKind;
+use crate::error::Error;
 
 /// Alias for RPC URL
 pub type RpcUrl = Url;
@@ -16,6 +17,32 @@ pub struct Url {
     pub parameters: BTreeMap<String, String>,
 }
 
+impl FromStr for Url {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let parsed_url = url::Url::parse(s).map_err(|e| Error::Other(format!("Url parse error: {}", e)))?;
+        
+        let protocol = ProtocolKind::from_str(parsed_url.scheme())?;
+        let host = parsed_url.host_str().unwrap_or("").to_string();
+        let port = parsed_url.port().unwrap_or(0);
+        let path = parsed_url.path().trim_start_matches('/').to_string();
+        
+        let mut parameters = BTreeMap::new();
+        for (k, v) in parsed_url.query_pairs() {
+            parameters.insert(k.into_owned(), v.into_owned());
+        }
+
+        Ok(Url {
+            protocol,
+            host,
+            port,
+            path,
+            parameters,
+        })
+    }
+}
+
 impl Url {
     pub fn new(protocol: &str, host: &str, port: u16) -> Self {
         Self {
@@ -25,6 +52,10 @@ impl Url {
             path: "".to_string(),
             parameters: BTreeMap::new(),
         }
+    }
+
+    pub fn parse(s: &str) -> Result<Self, Error> {
+        Self::from_str(s)
     }
 
     pub fn get_param(&self, key: &str) -> Option<&String> {

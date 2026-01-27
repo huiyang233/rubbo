@@ -6,6 +6,7 @@ use futures::Stream;
 pub enum RegistryConfig {
     #[cfg(feature = "nacos")]
     Nacos(String),
+    Zookeeper(String),
 }
 
 #[derive(Debug, Clone)]
@@ -24,6 +25,8 @@ pub trait Registry: Send + Sync {
 
 #[cfg(feature = "nacos")]
 pub mod nacos;
+pub mod zookeeper;
 
 #[cfg(feature = "nacos")]
 pub use nacos::NacosRegistry;
+pub use zookeeper::ZookeeperRegistry;

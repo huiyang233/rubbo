@@ -18,6 +18,8 @@ tracing = { workspace = true }
 nacos-sdk = { workspace = true, optional = true }
 tokio = { workspace = true }
 futures = { workspace = true }
+zookeeper = "0.8.0"
+urlencoding = "2.1.3"
 
 [features]
 default = []

@@ -27,7 +27,7 @@ impl Parse for ServiceArgs {
                         && let syn::Lit::Str(lit) = expr_lit.lit {
                             version = Some(lit.value());
                         }
-                } else if nv.path.is_ident("name") || nv.path.is_ident("interface_name") {
+                } else if nv.path.is_ident("name") || nv.path.is_ident("interface_name") || nv.path.is_ident("interface") {
                     if let syn::Expr::Lit(expr_lit) = nv.value
                         && let syn::Lit::Str(lit) = expr_lit.lit {
                             name = Some(lit.value());
