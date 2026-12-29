@@ -29,6 +29,9 @@ Rubbo is a high-performance, Rust-based RPC framework designed to be fully compa
 - Rust (latest stable)
 - Nacos Server (running on 127.0.0.1:8848 or configurable)
 
+> **Nacos Registry URL**: Supports authentication, namespace, group, and multi-node clusters:
+> `nacos://username:password@127.0.0.1:8848?namespace=xxxx&group=DEFAULT_GROUP` (credentials can also be passed via `?username=...&password=...`, and special characters in userinfo should be percent-encoded).
+
 ### Defining a Service
 
 Define your service interface using the `#[rubbo::service]` macro:

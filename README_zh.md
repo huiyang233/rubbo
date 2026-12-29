@@ -29,6 +29,9 @@ Rubbo 是一个高性能的 Rust RPC 框架，旨在与 [Dubbo 3.0](https://dubb
 - Rust（最新稳定版）
 - Nacos Server（运行在 127.0.0.1:8848 或可配置）
 
+> **Nacos 注册中心 URL 配置**：支持用户名密码鉴权、命名空间、分组以及集群多节点配置：
+> `nacos://username:password@127.0.0.1:8848?namespace=xxxx&group=DEFAULT_GROUP`（也支持 `?username=...&password=...` 参数形式，密码包含特殊字符时请进行 URL 编码）。
+
 ### 定义服务
 
 使用 `#[rubbo::service]` 宏定义你的服务接口：

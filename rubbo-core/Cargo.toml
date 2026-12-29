@@ -21,3 +21,4 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 url = "2.5.8"
+percent-encoding = "2.3"

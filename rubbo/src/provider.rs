@@ -71,7 +71,13 @@ fn default_serialization() -> Option<Serialize> {
 
 #[cfg(feature = "nacos")]
 fn parse_nacos_url(addr: &str) -> Result<RegistryUrl> {
-    if addr.contains("://") {
+    let has_scheme = addr.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    if has_scheme {
         RegistryUrl::parse(addr)
     } else {
         RegistryUrl::parse(&format!("nacos://{}", addr))
