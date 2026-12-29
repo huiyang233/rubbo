@@ -17,7 +17,7 @@ trait HelloService {
 
 struct GreeterImpl;
 
-#[rubbo::service_impl(group = "test_group", version = "1.0.0", name = "com.example.HelloService")]
+#[rubbo::service_impl(group = "test_group", version = "1.0.0", interface_name = "com.example.HelloService")]
 impl HelloService for GreeterImpl {
     async fn test_hello(&self, name: String, args: HelloArgs,i:i32,integer:i32) -> String {
         println!("Received test_hello request: {} {:?} {:?} {:?}", name, args,i,integer);
@@ -40,7 +40,7 @@ trait Echo {
 
 struct EchoImpl;
 
-#[rubbo::service_impl(group = "test_group", version = "1.0.0", name = "com.example.EchoService")]
+#[rubbo::service_impl(group = "test_group", version = "1.0.0", interface_name = "com.example.EchoService")]
 impl Echo for EchoImpl {
     async fn echo(&self, msg: String) -> String {
         println!("Received echo request: {}", msg);

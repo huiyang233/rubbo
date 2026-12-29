@@ -1,19 +1,55 @@
-use crate::common::Registry;
-use rubbo_core::{Url, RegistryUrl, RubboReference, Invoker, RpcProtocol, ProtocolKind as Protocol, Request, Result as RubboResult, Error};
-use rubbo_rpc::{TripleProtocol, DubboProtocol};
-use rubbo_registry::{Registry as RegistryTrait, NacosRegistry, ZookeeperRegistry, InstanceChange};
-use rubbo_cluster::{ClusterInvoker, Directory, LoadBalance, RoundRobinLoadBalance, FilterChain, AccessLogFilter};
-use rubbo_core::Result;
-use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
-use tracing::{debug, warn};
-use futures::StreamExt;
+use crate::common::{Registry, Serialize};
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
+use futures::StreamExt;
+use rubbo_cluster::{
+    AccessLogFilter, ActiveCountingInvoker, ClusterInvoker, ClusterStrategy, Directory, Filter,
+    FilterChain, LoadBalance, RoundRobinLoadBalance,
+};
+use rubbo_core::{
+    Error, Invoker, ProtocolKind as Protocol, Request, Result, RpcProtocol, RubboReference, Url,
+};
+#[cfg(feature = "nacos")]
+use rubbo_core::RegistryUrl;
+#[cfg(feature = "nacos")]
+use rubbo_registry::NacosRegistry;
+use rubbo_registry::{InstanceChange, Registry as RegistryTrait, ZookeeperRegistry};
+use rubbo_rpc::{DubboProtocol, TripleProtocol};
+use std::collections::HashMap;
+use std::sync::Arc;
+use tokio::sync::watch;
+use tracing::{debug, warn};
 
 pub struct ServiceMetadata {
     interface_name: String,
     group: String,
     version: String,
+}
+
+#[cfg(feature = "nacos")]
+fn parse_nacos_url(addr: &str) -> Result<RegistryUrl> {
+    if addr.contains("://") {
+        RegistryUrl::parse(addr)
+    } else {
+        RegistryUrl::parse(&format!("nacos://{}", addr))
+    }
+}
+
+fn parse_direct_host_port(direct_url: &str, default_port: u16) -> Result<(String, u16)> {
+    let candidate = if direct_url.contains("://") {
+        direct_url.to_string()
+    } else {
+        format!("tri://{}", direct_url)
+    };
+    let parsed = url::Url::parse(&candidate)
+        .map_err(|e| Error::InvalidArgument(format!("Invalid direct URL '{}': {}", direct_url, e)))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| Error::InvalidArgument(format!("Direct URL missing host: {}", direct_url)))?
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_string();
+    let port = parsed.port().unwrap_or(default_port);
+    Ok((host, port))
 }
 
 pub struct ConsumerBuilder {
@@ -22,7 +58,10 @@ pub struct ConsumerBuilder {
     direct_url: Option<String>,
     serialization: Option<String>,
     protocol: Option<Protocol>,
-    load_balance: Option<Arc<Box<dyn LoadBalance>>>,
+    load_balance: Option<Arc<dyn LoadBalance>>,
+    cluster_strategy: ClusterStrategy,
+    filters: Vec<Arc<dyn Filter>>,
+    enable_access_log: bool,
     references: Vec<ServiceMetadata>,
 }
 
@@ -41,6 +80,9 @@ impl ConsumerBuilder {
             serialization: None,
             protocol: None,
             load_balance: None,
+            cluster_strategy: ClusterStrategy::default(),
+            filters: Vec::new(),
+            enable_access_log: true,
             references: Vec::new(),
         }
     }
@@ -51,8 +93,8 @@ impl ConsumerBuilder {
     }
 
     pub fn registry(mut self, config: Registry) -> Self {
-         self.registry_config = Some(config);
-         self
+        self.registry_config = Some(config);
+        self
     }
 
     pub fn url(mut self, url: &str, serialization: Option<&str>) -> Self {
@@ -63,13 +105,34 @@ impl ConsumerBuilder {
         self
     }
 
+    pub fn serialization(mut self, serialization: Serialize) -> Self {
+        self.serialization = Some(serialization.as_str().to_string());
+        self
+    }
+
     pub fn protocol(mut self, protocol: Protocol) -> Self {
         self.protocol = Some(protocol);
         self
     }
 
     pub fn load_balance<L: LoadBalance + 'static>(mut self, load_balance: L) -> Self {
-        self.load_balance = Some(Arc::new(Box::new(load_balance)));
+        self.load_balance = Some(Arc::new(load_balance));
+        self
+    }
+
+    pub fn cluster_strategy(mut self, strategy: ClusterStrategy) -> Self {
+        self.cluster_strategy = strategy;
+        self
+    }
+
+    pub fn filter<F: Filter + 'static>(mut self, filter: F) -> Self {
+        self.filters.push(Arc::new(filter));
+        self
+    }
+
+    /// Enable or disable the default `AccessLogFilter` (enabled by default).
+    pub fn access_log(mut self, enabled: bool) -> Self {
+        self.enable_access_log = enabled;
         self
     }
 
@@ -83,130 +146,131 @@ impl ConsumerBuilder {
     }
 
     pub async fn build(self) -> Result<Consumer> {
-        let registry = match &self.registry_config {
+        let registry: Option<Arc<dyn RegistryTrait>> = match &self.registry_config {
+            #[cfg(feature = "nacos")]
             Some(Registry::Nacos(addr)) => {
-                 let addr = if let Some(stripped) = addr.strip_prefix("nacos://") {
-                     stripped
-                 } else {
-                     addr
-                 };
-                 
-                 let (host, port) = if let Some((h, p)) = addr.split_once(':') {
-                     (h, p.parse::<u16>().unwrap_or(8848))
-                 } else {
-                     (addr, 8848)
-                 };
-                 
-                 let registry_url = RegistryUrl::new("nacos", host, port);
-                 let reg = NacosRegistry::new(&registry_url).map_err(|e| rubbo_core::Error::Registry(format!("Failed to create Nacos registry: {}", e)))?;
-                 Some(Arc::new(reg) as Arc<dyn RegistryTrait>)
-            },
+                let registry_url = parse_nacos_url(addr)?;
+                let reg = NacosRegistry::new(&registry_url).map_err(|e| {
+                    Error::Registry(format!("Failed to create Nacos registry: {}", e))
+                })?;
+                Some(Arc::new(reg) as Arc<dyn RegistryTrait>)
+            }
             Some(Registry::Zookeeper(addr)) => {
-                 let addr = if let Some(stripped) = addr.strip_prefix("zookeeper://") {
-                     stripped
-                 } else {
-                     addr
-                 };
-                 let reg = ZookeeperRegistry::new(addr).map_err(|e| rubbo_core::Error::Registry(format!("Failed to create Zookeeper registry: {}", e)))?;
-                 Some(Arc::new(reg) as Arc<dyn RegistryTrait>)
-            },
+                let addr = addr.strip_prefix("zookeeper://").unwrap_or(addr);
+                let reg = ZookeeperRegistry::new(addr).map_err(|e| {
+                    Error::Registry(format!("Failed to create Zookeeper registry: {}", e))
+                })?;
+                Some(Arc::new(reg) as Arc<dyn RegistryTrait>)
+            }
             None => None,
         };
 
         let mut invokers = HashMap::new();
-        let application_name = self.application_name.clone().unwrap_or_else(|| "rubbo-consumer".to_string());
+        let application_name = self
+            .application_name
+            .clone()
+            .unwrap_or_else(|| "rubbo-consumer".to_string());
         let protocol_kind = self.protocol.unwrap_or(Protocol::Triple);
 
         for meta in self.references {
-            let mut url = Url::new("tri", "0.0.0.0", 0); 
+            let mut url = Url::new(protocol_kind.to_string().as_str(), "0.0.0.0", 0);
             url.path = meta.interface_name.clone();
             url.add_param("interface", &meta.interface_name);
             url.add_param("group", &meta.group);
             url.add_param("version", &meta.version);
             url.add_param("side", "consumer");
             url.add_param("application", &application_name);
+            if let Some(ser) = &self.serialization {
+                url.add_param("serialization", ser);
+            }
 
-            let directory: Arc<Box<dyn Directory>> = if let Some(direct_url) = &self.direct_url {
-                // Direct connection
+            let directory: Arc<dyn Directory> = if let Some(direct_url) = &self.direct_url {
+                let default_port = match protocol_kind {
+                    Protocol::Triple => 5051,
+                    Protocol::Dubbo => 20880,
+                    _ => 20880,
+                };
+                let (host, port) = parse_direct_host_port(direct_url, default_port)?;
+
                 let mut provider_url = url.clone();
-                provider_url.protocol = match protocol_kind {
-                    Protocol::Triple => Protocol::Triple,
-                    Protocol::Dubbo => Protocol::Dubbo,
-                    _ => Protocol::Dubbo,
-                };
-                
-                if let Some((h, p)) = direct_url.split_once(':') {
-                    provider_url.host = h.to_string();
-                    provider_url.port = p.parse().unwrap_or(20880);
-                } else {
-                    provider_url.host = direct_url.clone();
-                    provider_url.port = 20880;
-                }
+                provider_url.protocol = protocol_kind.clone();
+                provider_url.host = host;
+                provider_url.port = port;
 
-                if let Some(serialization) = &self.serialization {
-                    provider_url.add_param("serialization", serialization);
-                }
-                
-                let invoker: Arc<Box<dyn Invoker>> = match protocol_kind {
-                    Protocol::Triple => {
-                        let i = TripleProtocol.refer(provider_url.clone()).await.map_err(|e| Error::Protocol(format!("Triple refer error: {}", e)))?;
-                        Arc::new(Box::new((*i).clone()) as Box<dyn Invoker>)
-                    },
-                    Protocol::Dubbo => {
-                        let i = DubboProtocol.refer(provider_url.clone()).await.map_err(|e| Error::Protocol(format!("Dubbo refer error: {}", e)))?;
-                        Arc::new(Box::new((*i).clone()) as Box<dyn Invoker>)
-                    },
-                    _ => return Err(Error::Protocol(format!("Unsupported protocol for direct connection: {:?}", protocol_kind))),
+                let raw_invoker: Arc<dyn Invoker> = match protocol_kind {
+                    Protocol::Triple => TripleProtocol
+                        .refer(provider_url.clone())
+                        .await
+                        .map_err(|e| Error::Protocol(format!("Triple refer error: {}", e)))?,
+                    Protocol::Dubbo => DubboProtocol
+                        .refer(provider_url.clone())
+                        .await
+                        .map_err(|e| Error::Protocol(format!("Dubbo refer error: {}", e)))?,
+                    _ => {
+                        return Err(Error::Protocol(format!(
+                            "Unsupported protocol for direct connection: {:?}",
+                            protocol_kind
+                        )))
+                    }
                 };
-                
-                Arc::new(Box::new(StaticDirectory { invokers: vec![invoker], url: provider_url }))
+                let invoker: Arc<dyn Invoker> = Arc::new(ActiveCountingInvoker::new(raw_invoker));
+
+                Arc::new(StaticDirectory {
+                    invokers: vec![invoker],
+                    url: provider_url,
+                })
             } else if let Some(reg) = &registry {
-                // Create RegistryDirectory
-                let directory = RegistryDirectory::new(url.clone(), reg.clone(), protocol_kind.clone()).await?;
-                
-                // Wait for providers...
+                let directory =
+                    RegistryDirectory::new(url.clone(), reg.clone(), protocol_kind.clone()).await?;
+
                 let start = std::time::Instant::now();
                 loop {
-                    let list = directory.list_internal();
+                    let list = directory.list_snapshot();
                     if !list.is_empty() {
                         debug!("Found {} providers for {}", list.len(), meta.interface_name);
-                        // Sniff serialization...
-                        if let Some(invoker) = list.first()
-                            && let Some(s) = invoker.url().get_param("serialization") {
-                                url.add_param("serialization", s);
-                            }
+                        if self.serialization.is_none()
+                            && let Some(invoker) = list.first()
+                            && let Some(s) = invoker.url().get_param("serialization")
+                        {
+                            url.add_param("serialization", s);
+                        }
                         break;
                     }
                     if start.elapsed() > std::time::Duration::from_secs(5) {
-                        warn!("Timeout waiting for providers for {}. Proceeding with empty directory.", meta.interface_name);
+                        warn!(
+                            "Timeout waiting for providers for {}. Proceeding with empty directory.",
+                            meta.interface_name
+                        );
                         break;
                     }
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
-                
-                Arc::new(Box::new(directory) as Box<dyn Directory>)
+
+                Arc::new(directory)
             } else {
-                 return Err(Error::Other("Neither registry nor direct url provided".to_string()));
+                return Err(Error::InvalidArgument(
+                    "Neither registry nor direct url provided".to_string(),
+                ));
             };
 
-            // Create ClusterInvoker with LoadBalance
-            let load_balance = self.load_balance.clone()
-                .unwrap_or_else(|| Arc::new(Box::new(RoundRobinLoadBalance::new()) as Box<dyn LoadBalance>));
-            
-            let cluster_invoker = ClusterInvoker::new(
-                directory,
-                load_balance,
-                url.clone()
-            );
+            let load_balance = self
+                .load_balance
+                .clone()
+                .unwrap_or_else(|| Arc::new(RoundRobinLoadBalance::new()));
 
-            // Wrap with Filters
-            let mut filter_chain = FilterChain::new(Arc::new(Box::new(cluster_invoker) as Box<dyn Invoker>));
-            filter_chain.add_filter(Box::new(AccessLogFilter));
-            
-            let chain_invoker = filter_chain;
-            
+            let cluster_invoker = ClusterInvoker::new(directory, load_balance, url.clone())
+                .with_strategy(self.cluster_strategy);
+
+            let mut filter_chain = FilterChain::new(Arc::new(cluster_invoker));
+            if self.enable_access_log {
+                filter_chain.add_filter(Arc::new(AccessLogFilter));
+            }
+            for f in &self.filters {
+                filter_chain.add_filter(f.clone());
+            }
+
             let key = format!("{}:{}:{}", meta.interface_name, meta.group, meta.version);
-            invokers.insert(key, Arc::new(Box::new(chain_invoker) as Box<dyn Invoker>));
+            invokers.insert(key, Arc::new(filter_chain) as Arc<dyn Invoker>);
         }
 
         Ok(Consumer {
@@ -222,33 +286,39 @@ pub struct Consumer {
     application_name: String,
     #[allow(dead_code)]
     registry: Option<Arc<dyn RegistryTrait>>,
-    invokers: HashMap<String, Arc<Box<dyn Invoker>>>,
+    invokers: HashMap<String, Arc<dyn Invoker>>,
 }
 
 impl Consumer {
-    pub async fn reference<T: RubboReference + ?Sized>(&self) -> Result<Arc<T>> {
+    /// Synchronously obtain a typed service reference stub.
+    pub fn get_reference<T: RubboReference + ?Sized>(&self) -> Result<Arc<T>> {
         let key = T::SERVICE_KEY;
-        
         if let Some(invoker) = self.invokers.get(key) {
-             Ok(T::create_stub(invoker.clone()))
+            Ok(T::create_stub(invoker.clone()))
         } else {
-             Err(rubbo_core::Error::Other(format!("Service {} not found. Did you forget to add .reference::<T>() to ConsumerBuilder?", T::interface_name())))
+            Err(Error::NoProvider(format!(
+                "Service {} not registered in Consumer. Did you forget .reference::<T>() on ConsumerBuilder?",
+                T::interface_name()
+            )))
         }
+    }
+
+    /// Obtain a typed service reference stub (async wrapper kept for backward compatibility).
+    pub async fn reference<T: RubboReference + ?Sized>(&self) -> Result<Arc<T>> {
+        self.get_reference::<T>()
     }
 }
 
 // --- Helper Structs ---
 
-type SharedInvokers = Arc<RwLock<Vec<Arc<Box<dyn Invoker>>>>>;
-
 struct StaticDirectory {
-    invokers: Vec<Arc<Box<dyn Invoker>>>,
+    invokers: Vec<Arc<dyn Invoker>>,
     url: Url,
 }
 
 #[async_trait]
 impl Directory for StaticDirectory {
-    async fn list(&self, _: &Request) -> RubboResult<Vec<Arc<Box<dyn Invoker>>>> {
+    async fn list(&self, _: &Request) -> Result<Vec<Arc<dyn Invoker>>> {
         Ok(self.invokers.clone())
     }
     fn url(&self) -> &Url {
@@ -259,91 +329,113 @@ impl Directory for StaticDirectory {
 struct RegistryDirectory {
     url: Url,
     registry: Arc<dyn RegistryTrait>,
-    invokers: SharedInvokers,
+    /// Lock-free atomic snapshot of active provider invokers
+    invokers: Arc<ArcSwap<Vec<Arc<dyn Invoker>>>>,
     protocol: Protocol,
+    cancel_tx: watch::Sender<bool>,
+}
+
+impl Drop for RegistryDirectory {
+    fn drop(&mut self) {
+        let _ = self.cancel_tx.send(true);
+    }
 }
 
 impl RegistryDirectory {
     async fn new(url: Url, registry: Arc<dyn RegistryTrait>, protocol: Protocol) -> Result<Self> {
-        let invokers = Arc::new(RwLock::new(Vec::new()));
+        let invokers = Arc::new(ArcSwap::from_pointee(Vec::new()));
+        let (cancel_tx, cancel_rx) = watch::channel(false);
         let dir = Self {
             url: url.clone(),
             registry: registry.clone(),
             invokers: invokers.clone(),
             protocol,
+            cancel_tx,
         };
-        
-        dir.subscribe().await?;
+
+        dir.subscribe(cancel_rx).await?;
         Ok(dir)
     }
 
-    async fn subscribe(&self) -> Result<()> {
+    async fn subscribe(&self, mut cancel_rx: watch::Receiver<bool>) -> Result<()> {
         let mut stream = self.registry.subscribe(self.url.clone()).await?;
         let invokers_store = self.invokers.clone();
         let protocol = self.protocol.clone();
         let service_name = self.url.path.clone();
 
         tokio::spawn(async move {
-            while let Some(event) = stream.next().await {
-                match event {
-                    InstanceChange::Upsert { url: provider_url } => {
-                        debug!("Provider update for {}: {}", service_name, provider_url);
-                        
-                        let invoker: Option<Arc<Box<dyn Invoker>>> = match protocol {
-                            Protocol::Triple => {
-                                match TripleProtocol.refer(provider_url.clone()).await {
-                                    Ok(invoker_arc) => {
-                                         let invoker_val = (*invoker_arc).clone();
-                                         Some(Arc::new(Box::new(invoker_val) as Box<dyn Invoker>))
-                                    },
-                                    Err(e) => {
-                                        warn!("Failed to create invoker: {}", e);
-                                        None
-                                    }
-                                }
-                            },
-                            Protocol::Dubbo => {
-                                match DubboProtocol.refer(provider_url.clone()).await {
-                                    Ok(invoker_arc) => {
-                                         let invoker_val = (*invoker_arc).clone();
-                                         Some(Arc::new(Box::new(invoker_val) as Box<dyn Invoker>))
-                                    },
-                                    Err(e) => {
-                                        warn!("Failed to create invoker: {}", e);
-                                        None
-                                    }
-                                }
-                            },
-                            _ => None,
-                        };
-
-                        if let Some(invoker) = invoker {
-                            let mut invokers = invokers_store.write().unwrap();
-                            // Simple deduplication based on URL string
-                            invokers.retain(|i| i.url().to_string() != provider_url.to_string());
-                            invokers.push(invoker);
+            loop {
+                tokio::select! {
+                    biased;
+                    changed = cancel_rx.changed() => {
+                        if changed.is_err() || *cancel_rx.borrow() {
+                            debug!("RegistryDirectory subscriber for {} cancelled", service_name);
+                            break;
                         }
-                    },
-                    InstanceChange::Remove { url: provider_url } => {
-                        debug!("Provider removed for {}: {}", service_name, provider_url);
-                        let mut invokers = invokers_store.write().unwrap();
-                        invokers.retain(|i| i.url().to_string() != provider_url.to_string());
+                    }
+                    event_opt = stream.next() => {
+                        let Some(event) = event_opt else {
+                            break;
+                        };
+                        match event {
+                            InstanceChange::Upsert { url: provider_url } => {
+                                debug!("Provider update for {}: {}", service_name, provider_url);
+
+                                let raw_invoker: Option<Arc<dyn Invoker>> = match protocol {
+                                    Protocol::Triple => match TripleProtocol.refer(provider_url.clone()).await {
+                                        Ok(inv) => Some(inv),
+                                        Err(e) => {
+                                            warn!("Failed to create Triple invoker: {}", e);
+                                            None
+                                        }
+                                    },
+                                    Protocol::Dubbo => match DubboProtocol.refer(provider_url.clone()).await {
+                                        Ok(inv) => Some(inv),
+                                        Err(e) => {
+                                            warn!("Failed to create Dubbo invoker: {}", e);
+                                            None
+                                        }
+                                    },
+                                    _ => None,
+                                };
+
+                                if let Some(raw) = raw_invoker {
+                                    let invoker: Arc<dyn Invoker> = Arc::new(ActiveCountingInvoker::new(raw));
+                                    let target_str = provider_url.to_string();
+                                    invokers_store.rcu(|current| {
+                                        let mut next = (**current).clone();
+                                        next.retain(|i| i.url().to_string() != target_str);
+                                        next.push(invoker.clone());
+                                        next
+                                    });
+                                }
+                            }
+                            InstanceChange::Remove { url: provider_url } => {
+                                debug!("Provider removed for {}: {}", service_name, provider_url);
+                                let target_str = provider_url.to_string();
+                                invokers_store.rcu(|current| {
+                                    let mut next = (**current).clone();
+                                    next.retain(|i| i.url().to_string() != target_str);
+                                    next
+                                });
+                            }
+                        }
                     }
                 }
             }
         });
         Ok(())
     }
-    
-    fn list_internal(&self) -> Vec<Arc<Box<dyn Invoker>>> {
-        self.invokers.read().unwrap().clone()
+
+    fn list_snapshot(&self) -> Arc<Vec<Arc<dyn Invoker>>> {
+        self.invokers.load_full()
     }
 }
 
 #[async_trait]
 impl Directory for RegistryDirectory {
-    async fn list(&self, _req: &Request) -> RubboResult<Vec<Arc<Box<dyn Invoker>>>> {
-        Ok(self.invokers.read().unwrap().clone())
+    async fn list(&self, _req: &Request) -> Result<Vec<Arc<dyn Invoker>>> {
+        Ok((*self.invokers.load_full()).clone())
     }
 
     fn url(&self) -> &Url {

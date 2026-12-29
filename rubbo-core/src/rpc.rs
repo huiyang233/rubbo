@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use async_trait::async_trait;
+use bytes::Bytes;
 use crate::error::Result;
 use crate::url::Url;
 
@@ -17,7 +18,7 @@ pub struct Request {
     pub method_name: String,
     pub version: String,
     pub arg_types: String, // Java type signature (e.g., "Ljava/lang/String;")
-    pub args: Vec<Vec<u8>>, // Serialized arguments
+    pub args: Vec<Bytes>,  // Serialized arguments (zero-copy friendly)
     pub context: RpcContext,
 }
 
@@ -37,15 +38,15 @@ impl Request {
 /// Generic RPC Response
 #[derive(Debug, Clone)]
 pub struct Response {
-    pub value: Option<Vec<u8>>, // Serialized return value
+    pub value: Option<Bytes>, // Serialized return value
     pub exception: Option<String>,
     pub context: RpcContext,
 }
 
 impl Response {
-    pub fn ok(value: Vec<u8>) -> Self {
+    pub fn ok(value: impl Into<Bytes>) -> Self {
         Self {
-            value: Some(value),
+            value: Some(value.into()),
             exception: None,
             context: RpcContext::default(),
         }
@@ -65,6 +66,11 @@ impl Response {
 pub trait Invoker: Send + Sync {
     async fn invoke(&self, req: Request) -> Result<Response>;
     fn url(&self) -> &Url;
+
+    /// Current number of active in-flight calls (used by LeastActiveLoadBalance).
+    fn active_count(&self) -> usize {
+        0
+    }
 }
 
 #[async_trait]
@@ -74,5 +80,8 @@ impl<T: Invoker + ?Sized> Invoker for Arc<T> {
     }
     fn url(&self) -> &Url {
         (**self).url()
+    }
+    fn active_count(&self) -> usize {
+        (**self).active_count()
     }
 }

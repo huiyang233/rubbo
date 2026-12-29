@@ -7,7 +7,7 @@ trait NextService {
 
 struct NextServiceImpl;
 
-#[rubbo::service_impl(group = "test_group", version = "1.0.0", name = "com.example.NextService")]
+#[rubbo::service_impl(group = "test_group", version = "1.0.0", interface_name = "com.example.NextService")]
 impl NextService for NextServiceImpl {
     async fn next_call(&self, msg: String) -> String {
         println!("Leaf Provider received: {}", msg);

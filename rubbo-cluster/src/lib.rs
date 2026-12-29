@@ -3,5 +3,8 @@ pub mod loadbalance;
 pub mod cluster;
 
 pub use filter::{Filter, FilterChain, AccessLogFilter};
-pub use loadbalance::{LoadBalance, RandomLoadBalance, RoundRobinLoadBalance, LeastActiveLoadBalance, ConsistentHashLoadBalance};
-pub use cluster::{ClusterInvoker, Directory};
+pub use loadbalance::{
+    ActiveCountingInvoker, ConsistentHashLoadBalance, LeastActiveLoadBalance, LoadBalance,
+    RandomLoadBalance, RoundRobinLoadBalance,
+};
+pub use cluster::{ClusterInvoker, ClusterStrategy, Directory};

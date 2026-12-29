@@ -1,5 +1,4 @@
 use serde::{Serialize, Deserialize};
-use serde::ser::Error as _;
 use rubbo_core::{Error, Result};
 
 /// Serialization trait for pluggable serialization strategies
@@ -17,6 +16,21 @@ pub enum SerializationType {
     Fastjson2,
     #[cfg(feature = "hessian2")]
     Hessian2,
+}
+
+impl SerializationType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            #[cfg(feature = "fastjson")]
+            SerializationType::Fastjson => "fastjson",
+            #[cfg(feature = "fastjson2")]
+            SerializationType::Fastjson2 => "fastjson2",
+            #[cfg(feature = "hessian2")]
+            SerializationType::Hessian2 => "hessian2",
+            #[allow(unreachable_patterns)]
+            _ => unreachable!("No serialization feature enabled"),
+        }
+    }
 }
 
 pub fn is_supported(name: &str) -> bool {
@@ -111,11 +125,11 @@ impl FastJsonSerialization {
 #[cfg(feature = "fastjson")]
 impl Serialization for FastJsonSerialization {
     fn serialize<T: Serialize>(&self, obj: &T) -> Result<Vec<u8>> {
-        serde_json::to_vec(obj).map_err(|e| Error::Serialization(serde_json::Error::custom(e.to_string())))
+        serde_json::to_vec(obj).map_err(|e| Error::Serialization(e.to_string()))
     }
 
     fn deserialize<T: for<'a> Deserialize<'a>>(&self, data: &[u8]) -> Result<T> {
-        serde_json::from_slice(data).map_err(|e| Error::Serialization(serde_json::Error::custom(e.to_string())))
+        serde_json::from_slice(data).map_err(|e| Error::Serialization(e.to_string()))
     }
 
     fn name(&self) -> &'static str {
@@ -138,11 +152,11 @@ impl FastJson2Serialization {
 #[cfg(feature = "fastjson2")]
 impl Serialization for FastJson2Serialization {
     fn serialize<T: Serialize>(&self, obj: &T) -> Result<Vec<u8>> {
-        rubbo_jsonb::to_vec(obj).map_err(|e| Error::Serialization(serde_json::Error::custom(e.to_string())))
+        rubbo_jsonb::to_vec(obj).map_err(|e| Error::Serialization(e.to_string()))
     }
 
     fn deserialize<T: for<'a> Deserialize<'a>>(&self, data: &[u8]) -> Result<T> {
-        rubbo_jsonb::from_slice(data).map_err(|e| Error::Serialization(serde_json::Error::custom(e.to_string())))
+        rubbo_jsonb::from_slice(data).map_err(|e| Error::Serialization(e.to_string()))
     }
 
     fn name(&self) -> &'static str {
@@ -165,13 +179,13 @@ impl Hessian2Serialization {
 #[cfg(feature = "hessian2")]
 impl Serialization for Hessian2Serialization {
     fn serialize<T: Serialize>(&self, obj: &T) -> Result<Vec<u8>> {
-        serde_hessian::ser::to_vec(obj).map_err(|e| Error::Serialization(serde_json::Error::custom(e.to_string())))
+        serde_hessian::ser::to_vec(obj).map_err(|e| Error::Serialization(e.to_string()))
     }
 
     fn deserialize<T: for<'a> Deserialize<'a>>(&self, data: &[u8]) -> Result<T> {
         let decoder = hessian_rs::de::Deserializer::new(data);
         let mut de = serde_hessian::de::Deserializer::new(decoder);
-        T::deserialize(&mut de).map_err(|e| Error::Serialization(serde_json::Error::custom(e.to_string())))
+        T::deserialize(&mut de).map_err(|e| Error::Serialization(e.to_string()))
     }
 
     fn name(&self) -> &'static str {

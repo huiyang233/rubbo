@@ -12,24 +12,26 @@ categories = { workspace = true }
 authors = { workspace = true }
 
 [features]
-default = ["fastjson"]
+default = ["fastjson", "nacos"]
 fastjson = ["rubbo-serialization/fastjson"]
 fastjson2 = ["rubbo-serialization/fastjson2"]
 hessian2 = ["rubbo-serialization/hessian2"]
+nacos = ["rubbo-registry/nacos"]
 
 [dependencies]
 rubbo-core = { workspace = true }
 rubbo-rpc = { workspace = true }
-rubbo-registry = { workspace = true, features = ["nacos"] }
+rubbo-registry = { workspace = true }
 rubbo-serialization = { workspace = true, default-features = false }
 rubbo-macro = { workspace = true }
 rubbo-cluster = { workspace = true }
 tokio = { workspace = true }
-log = "0.4"
+bytes = { workspace = true }
+arc-swap = "1.8"
+url = "2.5.8"
 serde = { workspace = true }
 serde_json = { workspace = true }
 async-trait = { workspace = true }
 tracing.workspace = true
-tracing-subscriber = "0.3.22"
 futures.workspace = true
 local-ip-address = "0.6.9"

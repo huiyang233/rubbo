@@ -6,51 +6,51 @@ use std::time::Instant;
 
 #[async_trait]
 pub trait Filter: Send + Sync {
-    async fn invoke(&self, invoker: Arc<Box<dyn Invoker>>, req: Request) -> Result<Response>;
+    async fn invoke(&self, invoker: Arc<dyn Invoker>, req: Request) -> Result<Response>;
 }
 
+/// Pre-compiled filter chain. Filters are composed once when added,
+/// avoiding per-request heap allocations and URL cloning on the hot path.
 pub struct FilterChain {
-    filters: Vec<Arc<Box<dyn Filter>>>,
-    invoker: Arc<Box<dyn Invoker>>,
+    filters: Vec<Arc<dyn Filter>>,
+    base_invoker: Arc<dyn Invoker>,
+    compiled: Arc<dyn Invoker>,
 }
 
 impl FilterChain {
-    pub fn new(invoker: Arc<Box<dyn Invoker>>) -> Self {
+    pub fn new(invoker: Arc<dyn Invoker>) -> Self {
         Self {
             filters: Vec::new(),
-            invoker,
+            compiled: invoker.clone(),
+            base_invoker: invoker,
         }
     }
 
-    pub fn add_filter(&mut self, filter: Box<dyn Filter>) {
-        self.filters.push(Arc::new(filter));
+    pub fn add_filter(&mut self, filter: Arc<dyn Filter>) {
+        self.filters.push(filter);
+        self.rebuild();
     }
 
-    pub async fn invoke(&self, req: Request) -> Result<Response> {
-        let mut invoker = self.invoker.clone();
-        
-        // Wrap invoker with filters in reverse order
+    fn rebuild(&mut self) {
+        let mut current = self.base_invoker.clone();
         for filter in self.filters.iter().rev() {
-            let next_invoker = invoker.clone();
-            let filter_clone = filter.clone();
-            
-            // Create a temporary invoker that calls the filter
-            let filter_invoker = Box::new(FilterInvoker {
-                filter: filter_clone,
-                next: next_invoker,
-                url: self.invoker.url().clone(),
+            current = Arc::new(FilterInvoker {
+                filter: filter.clone(),
+                next: current,
             });
-            invoker = Arc::new(filter_invoker as Box<dyn Invoker>);
         }
-        
-        invoker.invoke(req).await
+        self.compiled = current;
+    }
+
+    #[inline]
+    pub async fn invoke(&self, req: Request) -> Result<Response> {
+        self.compiled.invoke(req).await
     }
 }
 
 struct FilterInvoker {
-    filter: Arc<Box<dyn Filter>>,
-    next: Arc<Box<dyn Invoker>>,
-    url: Url,
+    filter: Arc<dyn Filter>,
+    next: Arc<dyn Invoker>,
 }
 
 #[async_trait]
@@ -60,18 +60,26 @@ impl Invoker for FilterInvoker {
     }
 
     fn url(&self) -> &Url {
-        &self.url
+        self.next.url()
+    }
+
+    fn active_count(&self) -> usize {
+        self.next.active_count()
     }
 }
 
 #[async_trait]
 impl Invoker for FilterChain {
     async fn invoke(&self, req: Request) -> Result<Response> {
-        self.invoke(req).await
+        self.compiled.invoke(req).await
     }
 
     fn url(&self) -> &Url {
-        self.invoker.url()
+        self.base_invoker.url()
+    }
+
+    fn active_count(&self) -> usize {
+        self.base_invoker.active_count()
     }
 }
 
@@ -81,43 +89,60 @@ pub struct AccessLogFilter;
 
 #[async_trait]
 impl Filter for AccessLogFilter {
-    async fn invoke(&self, invoker: Arc<Box<dyn Invoker>>, mut req: Request) -> Result<Response> {
+    async fn invoke(&self, invoker: Arc<dyn Invoker>, mut req: Request) -> Result<Response> {
         let start = Instant::now();
-        
+
         // Ensure Trace ID exists
         let trace_id = if let Some(tid) = req.context.attachments.get("trace_id") {
             tid.clone()
         } else {
             // Try to get from task local (propagation)
-            rubbo_core::context::TRACE_ID.try_with(|tid| tid.clone())
+            rubbo_core::context::TRACE_ID
+                .try_with(|tid| tid.clone())
                 .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string())
         };
-        
+
         // Put back into context for invoker to use
         req.context.attachments.insert("trace_id".to_string(), trace_id.clone());
-            
-        let span = info_span!("rpc_call", trace_id = %trace_id, service = %req.service_name, method = %req.method_name);
-        
+
+        let span = info_span!(
+            "rpc_call",
+            trace_id = %trace_id,
+            service = %req.service_name,
+            method = %req.method_name
+        );
+
         // Scope the trace_id for downstream calls
-        rubbo_core::context::TRACE_ID.scope(trace_id.clone(), async move {
-            info!("Request: service={}, method={}, args_len={}", req.service_name, req.method_name, req.args.len());
-            
-            let res = invoker.invoke(req).await;
-            
-            let duration = start.elapsed();
-            match &res {
-                Ok(resp) => {
-                    if resp.exception.is_some() {
-                         info!("Response: Error, duration={:?}", duration);
-                    } else {
-                         info!("Response: OK, duration={:?}", duration);
+        rubbo_core::context::TRACE_ID
+            .scope(
+                trace_id,
+                async move {
+                    info!(
+                        "Request: service={}, method={}, args_len={}",
+                        req.service_name,
+                        req.method_name,
+                        req.args.len()
+                    );
+
+                    let res = invoker.invoke(req).await;
+
+                    let duration = start.elapsed();
+                    match &res {
+                        Ok(resp) => {
+                            if resp.exception.is_some() {
+                                info!("Response: Error, duration={:?}", duration);
+                            } else {
+                                info!("Response: OK, duration={:?}", duration);
+                            }
+                        }
+                        Err(e) => {
+                            info!("Response: System Error {}, duration={:?}", e, duration);
+                        }
                     }
+                    res
                 }
-                Err(e) => {
-                    info!("Response: System Error {}, duration={:?}", e, duration);
-                }
-            }
-            res
-        }.instrument(span)).await
+                .instrument(span),
+            )
+            .await
     }
 }

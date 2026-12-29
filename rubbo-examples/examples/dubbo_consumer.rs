@@ -25,7 +25,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .init();
-    let consumer = create_consumer("zookeeper://10.1.19.24:2898").await;
+    let consumer = create_consumer("zookeeper://10.1.19.24:2388").await;
     let acs_server = consumer.reference::<dyn Echo>().await?;
     let ret = acs_server.echo("Hello, Rubbo!".to_string()).await;
     println!("doInform ret: {:?}", ret);

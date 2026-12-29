@@ -1,4 +1,5 @@
-use rubbo::{ProviderBuilder, Registry, service_impl};
+use rubbo::{ProviderBuilder, Registry, service_impl,Serialize,Protocol};
+
 
 #[rubbo::service]
 trait Echo {
@@ -7,7 +8,7 @@ trait Echo {
 
 struct EchoImpl;
 
-#[rubbo::service_impl(group = "test_group", version = "1.0.0", name = "com.example.EchoService")]
+#[rubbo::service_impl(group = "test_group", version = "1.0.0", interface_name = "com.example.EchoService")]
 impl Echo for EchoImpl {
     async fn echo(&self, msg: String) -> String {
         println!("Received echo request: {}", msg);
@@ -26,8 +27,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .service(EchoImpl)
         .application("dubbo-provider")
         // .registry(Registry::Zookeeper("zookeeper://127.0.0.1:2181".to_string()))
+        .registry(Registry::Zookeeper("zookeeper://10.1.19.24:2388".to_string()))
         .protocol(Protocol::Dubbo)
-        .serialization(RubboSerialize::Fastjson)
+        .serialization(Serialize::Fastjson)
         .port(20880)
         .start()
         .await?;

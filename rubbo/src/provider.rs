@@ -1,30 +1,80 @@
 use crate::common::{Registry, Serialize};
-use rubbo_core::{Url, RegistryUrl, RubboService, Invoker, RpcProtocol, ProtocolKind as Protocol};
-use rubbo_rpc::{TripleProtocol, DubboProtocol};
-use rubbo_registry::{Registry as RegistryTrait, NacosRegistry, ZookeeperRegistry};
-use rubbo_cluster::{FilterChain, AccessLogFilter};
-use rubbo_core::Result;
+use rubbo_core::{
+    Error, Invoker, ProtocolKind as Protocol, Result, RpcProtocol, RubboService, Url,
+};
+#[cfg(feature = "nacos")]
+use rubbo_core::RegistryUrl;
+use rubbo_rpc::{DubboProtocol, TripleProtocol};
+#[cfg(feature = "nacos")]
+use rubbo_registry::NacosRegistry;
+use rubbo_registry::{Registry as RegistryTrait, ZookeeperRegistry};
+use rubbo_cluster::{AccessLogFilter, Filter, FilterChain};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
-use tracing::debug;
+use tokio::sync::watch;
+use tracing::{debug, info, warn};
 
 struct DispatcherInvoker {
-    invokers: HashMap<String, Arc<Box<dyn Invoker>>>,
+    /// Primary index keyed by `"interface:group:version"`
+    exact_invokers: HashMap<String, Arc<dyn Invoker>>,
+    /// Fallback index keyed by `"interface"` when group/version are omitted
+    interface_invokers: HashMap<String, Arc<dyn Invoker>>,
     url: Url,
 }
 
 #[async_trait::async_trait]
 impl Invoker for DispatcherInvoker {
     async fn invoke(&self, req: rubbo_core::Request) -> rubbo_core::Result<rubbo_core::Response> {
-        if let Some(invoker) = self.invokers.get(&req.service_name) {
-            invoker.invoke(req).await
-        } else {
-            Ok(rubbo_core::Response::error(format!("Service {} not found", req.service_name)))
+        let group = req
+            .context
+            .attachments
+            .get("group")
+            .map(|s| s.as_str())
+            .filter(|s| *s != "DEFAULT_GROUP")
+            .unwrap_or("");
+        let exact_key = format!("{}:{}:{}", req.service_name, group, req.version);
+
+        if let Some(invoker) = self.exact_invokers.get(&exact_key) {
+            return invoker.invoke(req).await;
         }
+        if let Some(invoker) = self.interface_invokers.get(&req.service_name) {
+            return invoker.invoke(req).await;
+        }
+        Ok(rubbo_core::Response::error(format!(
+            "Service {} (group={}, version={}) not found",
+            req.service_name, group, req.version
+        )))
     }
 
     fn url(&self) -> &Url {
         &self.url
+    }
+}
+
+fn default_serialization() -> Option<Serialize> {
+    #[cfg(feature = "fastjson")]
+    {
+        return Some(Serialize::Fastjson);
+    }
+    #[cfg(all(not(feature = "fastjson"), feature = "fastjson2"))]
+    {
+        return Some(Serialize::Fastjson2);
+    }
+    #[cfg(all(not(feature = "fastjson"), not(feature = "fastjson2"), feature = "hessian2"))]
+    {
+        return Some(Serialize::Hessian2);
+    }
+    #[allow(unreachable_code)]
+    None
+}
+
+#[cfg(feature = "nacos")]
+fn parse_nacos_url(addr: &str) -> Result<RegistryUrl> {
+    if addr.contains("://") {
+        RegistryUrl::parse(addr)
+    } else {
+        RegistryUrl::parse(&format!("nacos://{}", addr))
     }
 }
 
@@ -34,7 +84,11 @@ pub struct ProviderBuilder {
     registry_config: Option<Registry>,
     protocol: Option<Protocol>,
     serialization: Option<Serialize>,
+    bind_host: Option<String>,
     bind_port: Option<u16>,
+    max_connections: Option<usize>,
+    filters: Vec<Arc<dyn Filter>>,
+    enable_access_log: bool,
 }
 
 impl Default for ProviderBuilder {
@@ -51,7 +105,11 @@ impl ProviderBuilder {
             registry_config: None,
             protocol: None,
             serialization: None,
+            bind_host: None,
             bind_port: None,
+            max_connections: None,
+            filters: Vec::new(),
+            enable_access_log: true,
         }
     }
 
@@ -64,7 +122,7 @@ impl ProviderBuilder {
         self.services.extend(services);
         self
     }
-    
+
     pub fn application(mut self, name: &str) -> Self {
         self.application_name = Some(name.to_string());
         self
@@ -85,158 +143,213 @@ impl ProviderBuilder {
         self
     }
 
+    pub fn host(mut self, host: &str) -> Self {
+        self.bind_host = Some(host.to_string());
+        self
+    }
+
     pub fn port(mut self, port: u16) -> Self {
         self.bind_port = Some(port);
         self
     }
 
+    pub fn max_connections(mut self, max_connections: usize) -> Self {
+        self.max_connections = Some(max_connections);
+        self
+    }
+
+    pub fn filter<F: Filter + 'static>(mut self, filter: F) -> Self {
+        self.filters.push(Arc::new(filter));
+        self
+    }
+
+    /// Enable or disable the default `AccessLogFilter` (enabled by default).
+    pub fn access_log(mut self, enabled: bool) -> Self {
+        self.enable_access_log = enabled;
+        self
+    }
+
+    /// Start the provider and wait for Ctrl+C, then perform graceful shutdown and unregister services.
     pub async fn start(self) -> Result<()> {
+        self.start_with_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+    }
+
+    /// Start the provider and gracefully shut down when `shutdown` completes.
+    pub async fn start_with_shutdown<F>(self, shutdown: F) -> Result<()>
+    where
+        F: Future<Output = ()>,
+    {
         if self.services.is_empty() {
-            return Err(rubbo_core::Error::Other("No services provided".to_string()));
+            return Err(Error::InvalidArgument("No services provided".to_string()));
         }
 
         let protocol_kind = self.protocol.unwrap_or(Protocol::Triple);
-        
-        let host = std::env::var("RUBBO_PROVIDER_HOST").unwrap_or_else(|_| {
-            local_ip_address::local_ip()
-                .map(|ip| ip.to_string())
-                .unwrap_or_else(|_| "127.0.0.1".to_string())
-        });
+
+        let host = self
+            .bind_host
+            .or_else(|| std::env::var("RUBBO_PROVIDER_HOST").ok())
+            .unwrap_or_else(|| {
+                local_ip_address::local_ip()
+                    .map(|ip| ip.to_string())
+                    .unwrap_or_else(|_| "127.0.0.1".to_string())
+            });
         let port = self.bind_port.unwrap_or(5051);
-        
+
         let mut base_url = Url::new(protocol_kind.to_string().as_str(), &host, port);
-        
+
         if let Some(app_name) = self.application_name {
             base_url.add_param("application", &app_name);
         }
-
+        if let Some(max_conns) = self.max_connections {
+            base_url.add_param("max_connections", &max_conns.to_string());
+        }
         base_url.add_param("side", "provider");
-        
-        let mut invokers = HashMap::new();
+
+        let ser = self.serialization.or_else(default_serialization).ok_or_else(|| {
+            Error::Serialization("No serialization feature enabled".to_string())
+        })?;
+        let ser_name = ser.as_str();
+
+        let mut exact_invokers = HashMap::new();
+        let mut interface_invokers = HashMap::new();
         let mut registration_urls = Vec::new();
 
         for service in self.services {
             let interface_name = service.interface_name();
+            let group = service.group();
+            let version = service.version();
+
             let mut service_url = base_url.clone();
             service_url.path = interface_name.clone();
             service_url.add_param("interface", &interface_name);
-            
-            // Add metadata
             service_url.add_param("methods", &service.methods());
-            if !service.group().is_empty() {
-                service_url.add_param("group", &service.group());
+            if !group.is_empty() {
+                service_url.add_param("group", &group);
             }
-            if !service.version().is_empty() {
-                service_url.add_param("version", &service.version());
+            if !version.is_empty() {
+                service_url.add_param("version", &version);
             }
-            service_url.add_param("protocol", &protocol_kind.to_string()); // 协议
-            service_url.add_param("rubbo", env!("CARGO_PKG_VERSION")); // Rubbo 版本
-            service_url.add_param("release", env!("CARGO_PKG_VERSION")); // 发布版本
-            service_url.add_param("anyhost", "true"); // 允许任意主机访问
-            service_url.add_param("timestamp", &std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis().to_string()); // 注册时间戳
-            service_url.add_param("category", "providers"); // 服务类别：提供者
-            service_url.add_param("dynamic", "true"); // 是否动态注册（默认为 true）
-            service_url.add_param("deprecated", "false"); // 是否已废弃
-            service_url.add_param("generic", "false"); // 是否泛化调用（目前不支持）
-            service_url.add_param("service-name-mapping", "true"); // 开启服务名映射（Dubbo 3 特性）
-            service_url.add_param("side", "provider"); // 服务端标识
-            service_url.add_param("pid", &std::process::id().to_string()); // 进程 ID
-            
-            let ser = self.serialization.unwrap_or(Serialize::Fastjson);
-            match ser {
-                #[cfg(feature = "fastjson")]
-                Serialize::Fastjson => {
-                    service_url.add_param("serialization", "fastjson");
-                    service_url.add_param("prefer.serialization", "fastjson");
-                }
-                #[cfg(feature = "fastjson2")]
-                Serialize::Fastjson2 => {
-                    service_url.add_param("serialization", "fastjson2");
-                    service_url.add_param("prefer.serialization", "fastjson2");
-                }
-                #[cfg(feature = "hessian2")]
-                Serialize::Hessian2 => {
-                    service_url.add_param("serialization", "hessian2");
-                    service_url.add_param("prefer.serialization", "hessian2");
-                }
-            }
+            service_url.add_param("protocol", &protocol_kind.to_string());
+            service_url.add_param("rubbo", env!("CARGO_PKG_VERSION"));
+            service_url.add_param("release", env!("CARGO_PKG_VERSION"));
+            service_url.add_param("anyhost", "true");
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            service_url.add_param("timestamp", &ts.to_string());
+            service_url.add_param("category", "providers");
+            service_url.add_param("dynamic", "true");
+            service_url.add_param("deprecated", "false");
+            service_url.add_param("generic", "false");
+            service_url.add_param("service-name-mapping", "true");
+            service_url.add_param("side", "provider");
+            service_url.add_param("pid", &std::process::id().to_string());
+            service_url.add_param("serialization", ser_name);
+            service_url.add_param("prefer.serialization", ser_name);
 
             let invoker = service.to_invoker(service_url.clone());
-            invokers.insert(interface_name.clone(), invoker);
+            let exact_key = format!("{}:{}:{}", interface_name, group, version);
+            exact_invokers.insert(exact_key, invoker.clone());
+            interface_invokers.entry(interface_name).or_insert(invoker);
 
-            // Prepare registration URL
-            let reg_url = service_url.clone();
-            debug!("Registering service: {}", reg_url.to_string());
-            registration_urls.push(reg_url);
+            debug!("Prepared service registration: {}", service_url);
+            registration_urls.push(service_url);
         }
-        
-        // Export
-        let dispatcher = Arc::new(Box::new(DispatcherInvoker {
-            invokers,
-            url: base_url.clone(),
-        }) as Box<dyn Invoker>);
 
-        // Wrap with FilterChain to enable AccessLogFilter (and trace logging)
+        let dispatcher: Arc<dyn Invoker> = Arc::new(DispatcherInvoker {
+            exact_invokers,
+            interface_invokers,
+            url: base_url.clone(),
+        });
+
         let mut filter_chain = FilterChain::new(dispatcher);
-        filter_chain.add_filter(Box::new(AccessLogFilter));
-        let final_invoker = Arc::new(Box::new(filter_chain) as Box<dyn Invoker>);
+        if self.enable_access_log {
+            filter_chain.add_filter(Arc::new(AccessLogFilter));
+        }
+        for f in self.filters {
+            filter_chain.add_filter(f);
+        }
+        let final_invoker: Arc<dyn Invoker> = Arc::new(filter_chain);
+
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         match protocol_kind {
-             Protocol::Triple => {
-                 let protocol = TripleProtocol;
-                 protocol.export(final_invoker).await.map_err(|e| rubbo_core::Error::Other(format!("Failed to export service: {}", e)))?;
-             }
-             Protocol::Dubbo => {
-                 let protocol = DubboProtocol;
-                 protocol.export(final_invoker).await.map_err(|e| rubbo_core::Error::Other(format!("Failed to export service: {}", e)))?;
-             }
-             _ => return Err(rubbo_core::Error::Protocol(format!("Unsupported protocol: {:?}", protocol_kind))),
+            Protocol::Triple => {
+                TripleProtocol
+                    .export_with_shutdown(final_invoker, shutdown_rx)
+                    .await
+                    .map_err(|e| Error::Protocol(format!("Failed to export Triple service: {}", e)))?;
+            }
+            Protocol::Dubbo => {
+                DubboProtocol
+                    .export_with_shutdown(final_invoker, shutdown_rx)
+                    .await
+                    .map_err(|e| Error::Protocol(format!("Failed to export Dubbo service: {}", e)))?;
+            }
+            _ => {
+                return Err(Error::Protocol(format!(
+                    "Unsupported protocol: {:?}",
+                    protocol_kind
+                )))
+            }
         }
-        
-        debug!("Server started on port {}", port);
-        
-        // Register
-        match self.registry_config {
+
+        debug!("Server started on {}:{}", host, port);
+
+        // Register services and retain registry handle for graceful unregister on shutdown
+        let registry: Option<Arc<dyn RegistryTrait>> = match self.registry_config {
+            #[cfg(feature = "nacos")]
             Some(Registry::Nacos(addr)) => {
-                 // Parse addr "nacos://ip:port"
-                 let addr = if let Some(stripped) = addr.strip_prefix("nacos://") {
-                     stripped
-                 } else {
-                     &addr
-                 };
-                 
-                 let (host, port) = if let Some((h, p)) = addr.split_once(':') {
-                     (h, p.parse::<u16>().unwrap_or(8848))
-                 } else {
-                     (addr, 8848)
-                 };
-                 
-                 let registry_url = RegistryUrl::new("nacos", host, port);
-                 let registry = NacosRegistry::new(&registry_url).map_err(|e| rubbo_core::Error::Registry(format!("Failed to create Nacos registry: {}", e)))?;
-                 
-                 for url in registration_urls {
-                     registry.register(url.clone()).await.map_err(|e| rubbo_core::Error::Registry(format!("Failed to register service: {}", e)))?;
-                     debug!("Service registered to Nacos: {}", url.path);
-                 }
-            },
+                let registry_url = parse_nacos_url(&addr)?;
+                let reg = NacosRegistry::new(&registry_url).map_err(|e| {
+                    Error::Registry(format!("Failed to create Nacos registry: {}", e))
+                })?;
+                let reg: Arc<dyn RegistryTrait> = Arc::new(reg);
+                for url in &registration_urls {
+                    reg.register(url.clone()).await.map_err(|e| {
+                        Error::Registry(format!("Failed to register service: {}", e))
+                    })?;
+                    debug!("Service registered to Nacos: {}", url.path);
+                }
+                Some(reg)
+            }
             Some(Registry::Zookeeper(addr)) => {
-                 let addr = if let Some(stripped) = addr.strip_prefix("zookeeper://") {
-                     stripped
-                 } else {
-                     &addr
-                 };
-                 let registry = ZookeeperRegistry::new(addr).map_err(|e| rubbo_core::Error::Registry(format!("Failed to create Zookeeper registry: {}", e)))?;
-                 
-                 for url in registration_urls {
-                     registry.register(url.clone()).await.map_err(|e| rubbo_core::Error::Registry(format!("Failed to register service: {}", e)))?;
-                     debug!("Service registered to Zookeeper: {}", url.path);
-                 }
-            },
-            None => {}
+                let addr = addr.strip_prefix("zookeeper://").unwrap_or(&addr);
+                let reg = ZookeeperRegistry::new(addr).map_err(|e| {
+                    Error::Registry(format!("Failed to create Zookeeper registry: {}", e))
+                })?;
+                let reg: Arc<dyn RegistryTrait> = Arc::new(reg);
+                for url in &registration_urls {
+                    reg.register(url.clone()).await.map_err(|e| {
+                        Error::Registry(format!("Failed to register service: {}", e))
+                    })?;
+                    debug!("Service registered to Zookeeper: {}", url.path);
+                }
+                Some(reg)
+            }
+            None => None,
+        };
+
+        // Wait for shutdown signal
+        shutdown.await;
+        info!("Shutdown signal received, unregistering services...");
+
+        // 1. Unregister from registry first so consumers stop routing new traffic here
+        if let Some(reg) = registry {
+            for url in &registration_urls {
+                if let Err(e) = reg.unregister(url.clone()).await {
+                    warn!("Failed to unregister service {}: {}", url.path, e);
+                }
+            }
         }
-        
-        tokio::signal::ctrl_c().await?;
-        
+
+        // 2. Signal protocol listener to stop accepting new connections
+        let _ = shutdown_tx.send(true);
+
         Ok(())
     }
 }

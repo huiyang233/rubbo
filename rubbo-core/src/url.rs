@@ -69,22 +69,23 @@ impl Url {
 
 impl std::fmt::Display for Url {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}://{}:{}", self.protocol, self.host, self.port)?;
+        if self.host.contains(':') && !self.host.starts_with('[') {
+            write!(f, "{}://[{}]:{}", self.protocol, self.host, self.port)?;
+        } else {
+            write!(f, "{}://{}:{}", self.protocol, self.host, self.port)?;
+        }
         if !self.path.is_empty() {
             if !self.path.starts_with('/') {
-                 write!(f, "/")?;
+                write!(f, "/")?;
             }
             write!(f, "{}", self.path)?;
         }
-        
+
         if !self.parameters.is_empty() {
-            write!(f, "?")?;
-            for (i, (k, v)) in self.parameters.iter().enumerate() {
-                if i > 0 {
-                    write!(f, "&")?;
-                }
-                write!(f, "{}={}", k, v)?;
-            }
+            let encoded: String = url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs(self.parameters.iter())
+                .finish();
+            write!(f, "?{}", encoded)?;
         }
         Ok(())
     }

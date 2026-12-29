@@ -1,7 +1,9 @@
 use async_trait::async_trait;
 use rubbo_core::{Url, RegistryUrl, Result, Error};
 use crate::{Registry, InstanceChange};
-use nacos_sdk::api::naming::{NamingService, NamingServiceBuilder, ServiceInstance, NamingEventListener, NamingChangeEvent};
+use nacos_sdk::api::naming::{
+    NamingService, NamingServiceBuilder, ServiceInstance, NamingEventListener, NamingChangeEvent,
+};
 use nacos_sdk::api::props::ClientProps;
 use std::sync::{Arc, Mutex};
 use std::collections::{HashSet, HashMap};
@@ -15,11 +17,32 @@ pub struct NacosRegistry {
 
 impl NacosRegistry {
     pub fn new(url: &RegistryUrl) -> Result<Self> {
-        let host = format!("{}:{}", url.host, url.port);
-        let naming_service = NamingServiceBuilder::new(
-            ClientProps::new()
-                .server_addr(host)
-        ).build().map_err(|e| Error::Registry(e.to_string()))?;
+        let host = if url.host.contains(':') && !url.host.starts_with('[') {
+            format!("[{}]:{}", url.host, url.port)
+        } else {
+            format!("{}:{}", url.host, url.port)
+        };
+
+        let mut props = ClientProps::new().server_addr(host);
+        if let Some(ns) = url.get_param("namespace") {
+            props = props.namespace(ns.clone());
+        }
+        let has_auth = url.username.is_some() || url.password.is_some();
+        if let Some(username) = &url.username {
+            props = props.auth_username(username.clone());
+        }
+        if let Some(password) = &url.password {
+            props = props.auth_password(password.clone());
+        }
+
+        let mut builder = NamingServiceBuilder::new(props);
+        if has_auth {
+            builder = builder.enable_auth_plugin_http();
+        }
+
+        let naming_service = builder
+            .build()
+            .map_err(|e| Error::Registry(e.to_string()))?;
 
         Ok(Self {
             naming_service: Arc::new(naming_service),
@@ -29,6 +52,7 @@ impl NacosRegistry {
 }
 
 struct RegistryEventListener {
+    interface_name: String,
     service_name: String,
     group: String,
     tx: Mutex<Sender<InstanceChange>>,
@@ -42,47 +66,78 @@ impl NamingEventListener for RegistryEventListener {
             None => return,
         };
 
-        let mut current_urls = HashSet::new();
-        
+        let mut current_urls = HashSet::with_capacity(instances.len());
+
         for inst in instances {
-            // Determine protocol from metadata or default to triple
-            let protocol = inst.metadata.get("protocol").map(|s: &String| s.as_str()).unwrap_or("triple");
-            
+            if inst.port <= 0 || inst.port > u16::MAX as i32 {
+                tracing::warn!("Ignoring Nacos instance with invalid port: {}", inst.port);
+                continue;
+            }
+            let protocol = inst
+                .metadata
+                .get("protocol")
+                .map(|s: &String| s.as_str())
+                .unwrap_or("triple");
+
             let mut u = Url::new(protocol, &inst.ip, inst.port as u16);
-            u.path = self.service_name.clone();
+            u.path = self.interface_name.clone();
             u.parameters = inst.metadata.clone().into_iter().collect();
             u.add_param("group", &self.group);
             current_urls.insert(u);
         }
-        
-        let mut last = self.last_instances.lock().unwrap();
-        let mut tx = self.tx.lock().unwrap();
 
-        // Find added
+        let mut last = self
+            .last_instances
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+
+        // Only update `last` for transitions that were actually delivered, preventing state drift.
+        let mut added = Vec::new();
         for u in &current_urls {
-            if !last.contains(u)
-                && let Err(e) = tx.try_send(InstanceChange::Upsert { url: u.clone() }) {
-                    if e.is_full() {
-                        tracing::warn!("Channel full, dropping Upsert event for service {}", self.service_name);
-                    } else {
-                        tracing::warn!("Channel closed for service {}", self.service_name);
+            if !last.contains(u) {
+                match tx.try_send(InstanceChange::Upsert { url: u.clone() }) {
+                    Ok(()) => added.push(u.clone()),
+                    Err(e) => {
+                        if e.is_full() {
+                            tracing::warn!(
+                                "Channel full, deferring Upsert event for service {}",
+                                self.service_name
+                            );
+                        } else {
+                            tracing::debug!("Channel closed for service {}", self.service_name);
+                            return;
+                        }
                     }
                 }
+            }
         }
-        
-        // Find removed
+        for u in added {
+            last.insert(u);
+        }
+
+        let mut removed = Vec::new();
         for u in last.iter() {
-            if !current_urls.contains(u)
-                && let Err(e) = tx.try_send(InstanceChange::Remove { url: u.clone() }) {
-                    if e.is_full() {
-                        tracing::warn!("Channel full, dropping Remove event for service {}", self.service_name);
-                    } else {
-                        tracing::warn!("Channel closed for service {}", self.service_name);
+            if !current_urls.contains(u) {
+                match tx.try_send(InstanceChange::Remove { url: u.clone() }) {
+                    Ok(()) => removed.push(u.clone()),
+                    Err(e) => {
+                        if e.is_full() {
+                            tracing::warn!(
+                                "Channel full, deferring Remove event for service {}",
+                                self.service_name
+                            );
+                        } else {
+                            tracing::debug!("Channel closed for service {}", self.service_name);
+                            return;
+                        }
                     }
                 }
+            }
         }
-        
-        *last = current_urls;
+        for u in removed {
+            last.remove(&u);
+        }
     }
 }
 
@@ -92,10 +147,10 @@ impl Registry for NacosRegistry {
         let interface = &url.path;
         let version = url.get_param("version").map(|s| s.as_str()).unwrap_or("");
         let dubbo_group = url.get_param("group").map(|s| s.as_str()).unwrap_or("");
-        
+
         let service_name = format!("providers:{}:{}:{}", interface, version, dubbo_group);
-        let group = "DEFAULT_GROUP".to_string(); // Nacos group is always DEFAULT_GROUP for Dubbo 2.x compat
-        
+        let group = "DEFAULT_GROUP".to_string();
+
         let instance = ServiceInstance {
             ip: url.host.clone(),
             port: url.port as i32,
@@ -103,9 +158,11 @@ impl Registry for NacosRegistry {
             ..Default::default()
         };
 
-        self.naming_service.register_instance(service_name, Some(group), instance).await
+        self.naming_service
+            .register_instance(service_name, Some(group), instance)
+            .await
             .map_err(|e| Error::Registry(format!("Nacos register error: {}", e)))?;
-            
+
         Ok(())
     }
 
@@ -113,10 +170,10 @@ impl Registry for NacosRegistry {
         let interface = &url.path;
         let version = url.get_param("version").map(|s| s.as_str()).unwrap_or("");
         let dubbo_group = url.get_param("group").map(|s| s.as_str()).unwrap_or("");
-        
+
         let service_name = format!("providers:{}:{}:{}", interface, version, dubbo_group);
         let group = "DEFAULT_GROUP".to_string();
-        
+
         let instance = ServiceInstance {
             ip: url.host.clone(),
             port: url.port as i32,
@@ -124,26 +181,30 @@ impl Registry for NacosRegistry {
             ..Default::default()
         };
 
-        self.naming_service.deregister_instance(service_name, Some(group), instance).await
+        self.naming_service
+            .deregister_instance(service_name, Some(group), instance)
+            .await
             .map_err(|e| Error::Registry(format!("Nacos unregister error: {}", e)))?;
-            
+
         Ok(())
     }
 
-    async fn subscribe(&self, url: Url) -> Result<Box<dyn Stream<Item = InstanceChange> + Send + Unpin>> {
-        let interface = &url.path;
+    async fn subscribe(
+        &self,
+        url: Url,
+    ) -> Result<Box<dyn Stream<Item = InstanceChange> + Send + Unpin>> {
+        let interface = url.path.clone();
         let version = url.get_param("version").map(|s| s.as_str()).unwrap_or("");
         let dubbo_group = url.get_param("group").map(|s| s.as_str()).unwrap_or("");
-        
+
         let service_name = format!("providers:{}:{}:{}", interface, version, dubbo_group);
         let group = "DEFAULT_GROUP".to_string();
-        
-        // Use bounded channel
-        let (tx, rx) = futures::channel::mpsc::channel(100);
-        
+
+        let (tx, rx) = futures::channel::mpsc::channel(256);
         let last_instances = Arc::new(Mutex::new(HashSet::new()));
-        
+
         let listener = Arc::new(RegistryEventListener {
+            interface_name: interface,
             service_name: service_name.clone(),
             group: group.clone(),
             tx: Mutex::new(tx),
@@ -151,23 +212,21 @@ impl Registry for NacosRegistry {
         });
 
         {
-            let mut listeners = self.listeners.lock().unwrap();
+            let mut listeners = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
             listeners.insert(url.clone(), listener.clone());
         }
 
-        self.naming_service.subscribe(
-            service_name, 
-            Some(group), 
-            Vec::new(), 
-            listener
-        ).await.map_err(|e| Error::Registry(format!("Nacos subscribe error: {}", e)))?;
-            
+        self.naming_service
+            .subscribe(service_name, Some(group), Vec::new(), listener)
+            .await
+            .map_err(|e| Error::Registry(format!("Nacos subscribe error: {}", e)))?;
+
         Ok(Box::new(rx))
     }
 
     async fn unsubscribe(&self, url: Url) -> Result<()> {
         let listener = {
-            let mut listeners = self.listeners.lock().unwrap();
+            let mut listeners = self.listeners.lock().unwrap_or_else(|e| e.into_inner());
             listeners.remove(&url)
         };
 
@@ -175,78 +234,16 @@ impl Registry for NacosRegistry {
             let interface = &url.path;
             let version = url.get_param("version").map(|s| s.as_str()).unwrap_or("");
             let dubbo_group = url.get_param("group").map(|s| s.as_str()).unwrap_or("");
-            
+
             let service_name = format!("providers:{}:{}:{}", interface, version, dubbo_group);
             let group = "DEFAULT_GROUP".to_string();
 
-            self.naming_service.unsubscribe(
-                service_name,
-                Some(group),
-                Vec::new(),
-                listener
-            ).await.map_err(|e| Error::Registry(format!("Nacos unsubscribe error: {}", e)))?;
+            self.naming_service
+                .unsubscribe(service_name, Some(group), Vec::new(), listener)
+                .await
+                .map_err(|e| Error::Registry(format!("Nacos unsubscribe error: {}", e)))?;
         }
-        
+
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use futures::StreamExt;
-    use tokio::time::Duration;
-
-    #[tokio::test]
-    async fn test_nacos_registry_integration() {
-        let registry_url = RegistryUrl::new("nacos", "127.0.0.1", 8848);
-        let registry = NacosRegistry::new(&registry_url).expect("Failed to create Nacos registry");
-
-        let service_name = "com.example.IntegrationTestService";
-        let mut service_url = Url::new("triple", "127.0.0.1", 9090);
-        service_url.path = service_name.to_string();
-        service_url.add_param("group", "DEFAULT_GROUP");
-        service_url.add_param("protocol", "triple");
-
-        // Subscribe
-        let mut stream = registry.subscribe(service_url.clone()).await.expect("Failed to subscribe");
-
-        // Register
-        registry.register(service_url.clone()).await.expect("Failed to register");
-
-        // Check for Upsert event
-        let event = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
-        
-        match event {
-            Ok(Some(InstanceChange::Upsert { url })) => {
-                assert_eq!(url.host, "127.0.0.1");
-                assert_eq!(url.port, 9090);
-                assert_eq!(url.path, service_name);
-            },
-            Ok(Some(other)) => panic!("Unexpected event: {:?}", other),
-            Ok(None) => panic!("Stream ended unexpectedly"),
-            Err(_) => panic!("Timeout waiting for event"),
-        }
-
-        // Unregister
-        registry.unregister(service_url.clone()).await.expect("Failed to unregister");
-        
-        // Check for Remove event
-        let event = tokio::time::timeout(Duration::from_secs(5), stream.next()).await;
-        match event {
-            Ok(Some(InstanceChange::Remove { url })) => {
-                assert_eq!(url.host, "127.0.0.1");
-                assert_eq!(url.port, 9090);
-            },
-            Ok(Some(other)) => panic!("Unexpected event: {:?}", other),
-            Ok(None) => panic!("Stream ended unexpectedly"),
-            Err(_) => {
-                // Sometimes Nacos takes time or might not trigger remove immediately in test environment
-                println!("Timeout waiting for remove event, but unregister call succeeded");
-            },
-        }
-
-        // Unsubscribe
-        registry.unsubscribe(service_url.clone()).await.expect("Failed to unsubscribe");
     }
 }

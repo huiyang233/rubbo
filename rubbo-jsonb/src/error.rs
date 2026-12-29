@@ -28,6 +28,10 @@ pub enum Error {
     TrailingCharacters,
     #[error("Unsupported Type: {0}")]
     UnsupportedType(String),
+    #[error("Recursion depth limit exceeded (max {0})")]
+    DepthLimitExceeded(usize),
+    #[error("Invalid length: {0}")]
+    InvalidLength(i32),
 }
 
 impl ser::Error for Error {

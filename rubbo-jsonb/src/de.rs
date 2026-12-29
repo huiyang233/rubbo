@@ -3,14 +3,41 @@ use tracing::debug;
 use crate::error::{Error, Result};
 use crate::constants::*;
 
+pub const DEFAULT_MAX_DEPTH: usize = 128;
+
 pub struct Deserializer<'de> {
     input: &'de [u8],
     position: usize,
+    depth: usize,
+    max_depth: usize,
 }
 
 impl<'de> Deserializer<'de> {
     pub fn new(input: &'de [u8]) -> Self {
-        Deserializer { input, position: 0 }
+        Self::with_max_depth(input, DEFAULT_MAX_DEPTH)
+    }
+
+    pub fn with_max_depth(input: &'de [u8], max_depth: usize) -> Self {
+        Deserializer {
+            input,
+            position: 0,
+            depth: 0,
+            max_depth,
+        }
+    }
+
+    #[inline]
+    fn enter_recursion(&mut self) -> Result<()> {
+        if self.depth >= self.max_depth {
+            return Err(Error::DepthLimitExceeded(self.max_depth));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
+    #[inline]
+    fn exit_recursion(&mut self) {
+        self.depth = self.depth.saturating_sub(1);
     }
 
     fn peek(&self) -> Result<u8> {
@@ -21,10 +48,11 @@ impl<'de> Deserializer<'de> {
     }
 
     fn peek_offset(&self, offset: usize) -> Result<u8> {
-        if self.position + offset >= self.input.len() {
+        let idx = self.position.checked_add(offset).ok_or(Error::Eof)?;
+        if idx >= self.input.len() {
             return Err(Error::Eof);
         }
-        Ok(self.input[self.position + offset])
+        Ok(self.input[idx])
     }
 
     fn next_byte(&mut self) -> Result<u8> {
@@ -34,11 +62,12 @@ impl<'de> Deserializer<'de> {
     }
 
     fn read_bytes(&mut self, len: usize) -> Result<&'de [u8]> {
-        if self.position + len > self.input.len() {
+        let end = self.position.checked_add(len).ok_or(Error::Eof)?;
+        if end > self.input.len() {
             return Err(Error::Eof);
         }
-        let slice = &self.input[self.position..self.position + len];
-        self.position += len;
+        let slice = &self.input[self.position..end];
+        self.position = end;
         Ok(slice)
     }
 
@@ -122,50 +151,44 @@ impl<'de> Deserializer<'de> {
     
     // Helper to read string length or generic int
     fn read_len(&mut self) -> Result<usize> {
-        self.read_i32().map(|v| v as usize)
+        let v = self.read_i32()?;
+        if v < 0 {
+            return Err(Error::InvalidLength(v));
+        }
+        Ok(v as usize)
     }
 
     fn skip_string(&mut self) -> Result<()> {
+        self.enter_recursion()?;
+        let res = self.skip_string_inner();
+        self.exit_recursion();
+        res
+    }
+
+    fn skip_string_inner(&mut self) -> Result<()> {
         let b = self.peek()?;
         debug!("DEBUG: skip_string peek byte: {:02x}", b);
         match b {
             0x49..=0x78 => {
                 self.position += 1;
                 let len = (b - BC_STR_ASCII_FIX_MIN) as usize;
-                debug!("DEBUG: skip_string fixed ascii len: {}", len);
-                // Print the string content for debugging
-                if let Ok(bytes) = self.read_bytes(len) {
-                    if let Ok(s) = std::str::from_utf8(bytes) {
-                        debug!("DEBUG: skipped string: {}", s);
-                    } else {
-                        debug!("DEBUG: skipped string (raw bytes): {:?}", bytes);
-                    }
-                }
+                let _ = self.read_bytes(len)?;
                 Ok(())
             },
             BC_STR_ASCII | BC_STR_UTF8 => {
                 self.position += 1;
                 let len = self.read_len()?;
-                debug!("DEBUG: skip_string len: {}", len);
-                if let Ok(bytes) = self.read_bytes(len) {
-                    if let Ok(s) = std::str::from_utf8(bytes) {
-                        debug!("DEBUG: skipped string: {}", s);
-                    } else {
-                        debug!("DEBUG: skipped string (raw bytes): {:?}", bytes);
-                    }
-                }
+                let _ = self.read_bytes(len)?;
                 Ok(())
             },
             BC_REFERENCE => {
-                 self.position += 1;
-                 self.skip_string()
+                self.position += 1;
+                self.skip_string()
             },
             // Handle Symbol (int32)
             0xf0..=0xff | 0x00..=0x2f | 0x30..=0x3f | 0x40..=0x47 | BC_INT32 => {
-                 debug!("DEBUG: skip_string symbol (int32)");
-                 let val = self.read_i32()?;
-                 debug!("DEBUG: skipped symbol index: {}", val);
-                 Ok(())
+                let _ = self.read_i32()?;
+                Ok(())
             },
             _ => Err(Error::Syntax)
         }
@@ -185,10 +208,8 @@ where
     Ok(t)
 }
 
-impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
-    type Error = Error;
-
-    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value>
+impl<'de> Deserializer<'de> {
+    fn deserialize_any_inner<V>(&mut self, visitor: V) -> Result<V::Value>
     where
         V: de::Visitor<'de>,
     {
@@ -255,24 +276,32 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
             },
             // Typed Any
             BC_TYPED_ANY => {
-                debug!("DEBUG: Hit BC_TYPED_ANY at pos {}", self.position);
-                let start_print = self.position;
-                let end_print = std::cmp::min(self.input.len(), self.position + 50);
-                let bytes_hex: Vec<String> = self.input[start_print..end_print].iter().map(|b| format!("{:02x}", b)).collect();
-                debug!("DEBUG: Bytes after 0x92: {}", bytes_hex.join(" "));
+                if tracing::enabled!(tracing::Level::DEBUG) {
+                    debug!("DEBUG: Hit BC_TYPED_ANY at pos {}", self.position);
+                    let start_print = self.position;
+                    let end_print = std::cmp::min(self.input.len(), self.position + 50);
+                    let bytes_hex: Vec<String> = self.input[start_print..end_print].iter().map(|b| format!("{:02x}", b)).collect();
+                    debug!("DEBUG: Bytes after 0x92: {}", bytes_hex.join(" "));
+                }
 
                 self.position += 1;
                 // Skip type name
-                if self.skip_string().is_err() {
-                     return Err(Error::UnsupportedType("TypedAny type name must be string".to_string()));
+                match self.skip_string() {
+                    Ok(()) => {}
+                    Err(e @ Error::DepthLimitExceeded(_)) | Err(e @ Error::InvalidLength(_)) => {
+                        return Err(e);
+                    }
+                    Err(_) => {
+                        return Err(Error::UnsupportedType(
+                            "TypedAny type name must be string".to_string(),
+                        ));
+                    }
                 }
 
                 // Check for potential Object ID or extra marker (0x00) followed by Object (0xa6)
-                // This handles cases where TypedAny includes an ID or reference index before the value
-                if self.position + 1 < self.input.len() {
+                if self.position.checked_add(1).is_some_and(|p| p < self.input.len()) {
                     let b = self.input[self.position];
                     let next = self.input[self.position + 1];
-                    // If we see 0x00 (integer 0) followed by 0xa6 (Object), it's likely an Object ID
                     if b == 0x00 && next == BC_OBJECT {
                         debug!("DEBUG: Skipping Object ID 0x00 before BC_OBJECT");
                         self.position += 1;
@@ -280,7 +309,7 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
                 }
 
                 // Deserialize value
-                self.deserialize_any(visitor)
+                de::Deserializer::deserialize_any(self, visitor)
             },
             // Reference
             BC_REFERENCE => {
@@ -341,10 +370,24 @@ impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
             0x7f => {
                 debug!("DEBUG: Skipping unknown marker 0x7f at pos {}", self.position);
                 self.position += 1;
-                self.deserialize_any(visitor)
+                de::Deserializer::deserialize_any(self, visitor)
             },
             _ => Err(Error::Syntax),
         }
+    }
+}
+
+impl<'de> de::Deserializer<'de> for &mut Deserializer<'de> {
+    type Error = Error;
+
+    fn deserialize_any<V>(self, visitor: V) -> Result<V::Value>
+    where
+        V: de::Visitor<'de>,
+    {
+        self.enter_recursion()?;
+        let res = self.deserialize_any_inner(visitor);
+        self.exit_recursion();
+        res
     }
 
     fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value>
@@ -675,22 +718,31 @@ impl<'a, 'de> de::MapAccess<'de> for MapAccess<'a, 'de> {
         // then current byte is likely a marker (because if it were the value, next byte MUST be a field boundary).
         
         let b = self.de.peek()?;
-        let is_integer = matches!(b, 0xf0..=0xff | 0x00..=0x2f | 0x30..=0x3f | 0x40..=0x47 | BC_INT32);
-        
-        if is_integer
-             && let Ok(next_b) = self.de.peek_offset(1) {
-                 // Valid Field Boundaries: String (Key), 0x7f (Marker), BC_OBJECT_END
-                 let is_boundary = matches!(next_b, 
-                     0x49..=0x78 | BC_STR_ASCII | BC_STR_UTF8 | BC_REFERENCE | // String
-                     0x7f | // Marker
-                     BC_OBJECT_END // Object End
-                 );
-                 
-                 if !is_boundary {
-                      debug!("DEBUG: MapAccess skipping integer marker {:02x} before value (next is {:02x})", b, next_b);
-                      self.de.read_i32()?; // Consume marker
-                  }
-             }
+        let int_byte_len = match b {
+            0xf0..=0xff | 0x00..=0x2f => Some(1),
+            0x30..=0x3f => Some(2),
+            0x40..=0x47 => Some(3),
+            BC_INT32 => Some(5),
+            _ => None,
+        };
+
+        if let Some(offset) = int_byte_len
+            && let Ok(next_b) = self.de.peek_offset(offset)
+        {
+            // Valid Field Boundaries: String (Key), 0x7f (Marker), BC_OBJECT_END
+            let is_boundary = matches!(
+                next_b,
+                0x49..=0x78 | BC_STR_ASCII | BC_STR_UTF8 | BC_REFERENCE | 0x7f | BC_OBJECT_END
+            );
+
+            if !is_boundary {
+                debug!(
+                    "DEBUG: MapAccess skipping integer marker {:02x} before value (next is {:02x})",
+                    b, next_b
+                );
+                self.de.read_i32()?; // Consume marker
+            }
+        }
 
         seed.deserialize(&mut *self.de)
     }

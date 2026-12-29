@@ -65,10 +65,10 @@ async fn test_triple_integration() {
     url.add_param("serialization", "fastjson");
 
     let my_service = Arc::new(MyService);
-    let invoker = Arc::new(Box::new(InvokerWrapper {
+    let invoker: Arc<dyn Invoker> = Arc::new(InvokerWrapper {
         inner: my_service,
         url: url.clone(),
-    }) as Box<dyn Invoker>);
+    });
 
     let protocol = TripleProtocol;
     
@@ -131,7 +131,8 @@ async fn test_triple_integration() {
         service_name: service_name.to_string(),
         method_name: "say_hello".to_string(),
         version: "1.0.0".to_string(),
-        args: vec![args_bytes],
+        arg_types: String::new(),
+        args: vec![args_bytes.into()],
         context: Default::default(),
     };
     

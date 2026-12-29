@@ -10,7 +10,7 @@ pub fn to_vec<T>(value: &T) -> Result<Vec<u8>>
 where
     T: Serialize,
 {
-    let mut serializer = Serializer { output: Vec::new() };
+    let mut serializer = Serializer { output: Vec::with_capacity(64) };
     value.serialize(&mut serializer)?;
     Ok(serializer.output)
 }
@@ -84,27 +84,11 @@ impl ser::Serializer for &mut Serializer {
     }
 
     fn serialize_i64(self, v: i64) -> Result<()> {
-        // Check if fits in i32
+        // Use compact i32 encoding if value fits in i32
         if v >= (i32::MIN as i64) && v <= (i32::MAX as i64) {
             return self.serialize_i32(v as i32);
         }
-        
-        // Spec for INT64:
-        // -8 ~ 15: 0xd8 ~ 0xef
-        if (-8..=15).contains(&v) {
-             // -8 -> 0xd8. Offset = v + 8.
-             // Code = 0xd8 + offset = 0xd8 + v + 8.
-             self.output.push((0xd8 + v + 8) as u8);
-             return Ok(());
-        }
-        
-        // ... Other compact longs ...
-        // For MVP, fall back to full INT64 or INT64_INT32?
-        // Spec says:
-        // xbf + <4_bytes>: long encoded as 32-bit int ('Y'). Wait, this is for when value fits in 32 bit but type is long?
-        // But I already handled i32 fit above.
-        // Let's use BC_INT64 (xbe) + 8 bytes.
-        
+
         self.output.push(BC_INT64);
         self.output.extend_from_slice(&v.to_be_bytes());
         Ok(())
@@ -130,10 +114,10 @@ impl ser::Serializer for &mut Serializer {
         if v <= (i64::MAX as u64) {
             self.serialize_i64(v as i64)
         } else {
-            // Fallback for huge u64? treat as i64 bits?
-            self.output.push(BC_INT64);
-            self.output.extend_from_slice(&v.to_be_bytes());
-            Ok(())
+            Err(Error::UnsupportedType(format!(
+                "u64 value {} exceeds i64::MAX in JSONB",
+                v
+            )))
         }
     }
 
@@ -247,19 +231,20 @@ impl ser::Serializer for &mut Serializer {
 
     fn serialize_seq(self, len: Option<usize>) -> Result<Self::SerializeSeq> {
         if let Some(len) = len {
+            let len_i32 = i32::try_from(len)
+                .map_err(|_| Error::UnsupportedType(format!("Sequence length {} exceeds i32::MAX", len)))?;
             if len <= 15 {
                 self.output.push(BC_ARRAY_FIX_0 + len as u8);
             } else {
                 self.output.push(BC_ARRAY);
-                self.write_var_int(len as i32);
+                self.write_var_int(len_i32);
             }
+            Ok(self)
         } else {
-            // Indefinite length not supported well, defaulting to 0 for now or error?
-            // Serde usually provides length.
-            self.output.push(BC_ARRAY); 
-            self.output.push(0); // Placeholder?
+            Err(Error::UnsupportedType(
+                "Indefinite length sequences are not supported in JSONB".to_string(),
+            ))
         }
-        Ok(self)
     }
 
     fn serialize_tuple(self, len: usize) -> Result<Self::SerializeTuple> {

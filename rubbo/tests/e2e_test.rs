@@ -1,0 +1,134 @@
+use rubbo::{ConsumerBuilder, Error, Protocol, ProviderBuilder, Result, Serialize};
+use tokio::sync::oneshot;
+
+#[rubbo::service]
+trait MathService {
+    async fn add(&self, a: i32, b: i32) -> Result<i32>;
+    async fn ping(&self);
+}
+
+struct MathServiceImpl;
+
+#[rubbo::service_impl(group = "e2e", version = "1.0.0", interface_name = "com.example.MathService")]
+impl MathService for MathServiceImpl {
+    async fn add(&self, a: i32, b: i32) -> Result<i32> {
+        if a < 0 || b < 0 {
+            return Err(Error::InvalidArgument("negative inputs not allowed".to_string()));
+        }
+        Ok(a + b)
+    }
+
+    async fn ping(&self) {
+        // unit return type works without any unsafe transmute
+    }
+}
+
+#[rubbo::reference(interface_name = "com.example.MathService", version = "1.0.0", group = "e2e", timeout = 3000)]
+trait MathServiceRef {
+    async fn add(&self, a: i32, b: i32) -> Result<i32>;
+    async fn ping(&self);
+}
+
+#[tokio::test]
+async fn test_triple_direct_e2e_with_result_and_graceful_shutdown() {
+    let port = 15051;
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    let server_handle = tokio::spawn(async move {
+        ProviderBuilder::new()
+            .service(MathServiceImpl)
+            .application("e2e-provider")
+            .host("127.0.0.1")
+            .port(port)
+            .protocol(Protocol::Triple)
+            .serialization(Serialize::Fastjson)
+            .access_log(false)
+            .start_with_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let consumer = ConsumerBuilder::new()
+        .application("e2e-consumer")
+        .url(&format!("127.0.0.1:{}", port), None)
+        .protocol(Protocol::Triple)
+        .serialization(Serialize::Fastjson)
+        .access_log(false)
+        .reference::<dyn MathServiceRef>()
+        .build()
+        .await
+        .unwrap();
+
+    let svc = consumer.get_reference::<dyn MathServiceRef>().unwrap();
+
+    // Normal call
+    assert_eq!(svc.add(10, 32).await.unwrap(), 42);
+
+    // Native Result business error propagation
+    let err = svc.add(-1, 5).await.unwrap_err();
+    assert!(err.to_string().contains("negative inputs not allowed"), "unexpected err: {}", err);
+
+    // Unit return type call
+    svc.ping().await.unwrap();
+
+    // Graceful shutdown
+    let _ = shutdown_tx.send(());
+    server_handle.await.unwrap();
+}
+
+#[tokio::test]
+async fn test_dubbo_direct_e2e_concurrent_requests() {
+    let port = 15080;
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    let server_handle = tokio::spawn(async move {
+        ProviderBuilder::new()
+            .service(MathServiceImpl)
+            .application("e2e-dubbo-provider")
+            .host("127.0.0.1")
+            .port(port)
+            .protocol(Protocol::Dubbo)
+            .serialization(Serialize::Fastjson)
+            .access_log(false)
+            .start_with_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let consumer = ConsumerBuilder::new()
+        .application("e2e-dubbo-consumer")
+        .url(&format!("127.0.0.1:{}", port), None)
+        .protocol(Protocol::Dubbo)
+        .serialization(Serialize::Fastjson)
+        .access_log(false)
+        .reference::<dyn MathServiceRef>()
+        .build()
+        .await
+        .unwrap();
+
+    let svc = consumer.get_reference::<dyn MathServiceRef>().unwrap();
+
+    // Fire 20 concurrent calls on the multiplexed Dubbo TCP connection
+    let mut handles = Vec::new();
+    for i in 0..20 {
+        let svc = svc.clone();
+        handles.push(tokio::spawn(async move {
+            let res = svc.add(i, 100).await.unwrap();
+            assert_eq!(res, i + 100);
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+
+    let _ = shutdown_tx.send(());
+    server_handle.await.unwrap();
+}

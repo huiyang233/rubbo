@@ -7,7 +7,7 @@ trait BenchmarkService {
 
 struct BenchmarkServiceImpl;
 
-#[rubbo::service_impl(group = "benchmark", version = "1.0.0", name = "com.example.BenchmarkService")]
+#[rubbo::service_impl(group = "benchmark", version = "1.0.0", interface_name = "com.example.BenchmarkService")]
 impl BenchmarkService for BenchmarkServiceImpl {
     async fn hello(&self, msg: String) -> String {
         // Simple echo, minimal overhead

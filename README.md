@@ -49,7 +49,7 @@ use rubbo::{ProviderBuilder, Registry, Protocol, Serialize};
 
 struct HelloServiceImpl;
 
-#[rubbo::service_impl(group = "test_group", version = "1.0.0", name = "com.example.HelloService")]
+#[rubbo::service_impl(group = "test_group", version = "1.0.0", interface_name = "com.example.HelloService")]
 impl HelloService for HelloServiceImpl {
     async fn say_hello(&self, name: String) -> String {
         format!("Hello, {}!", name)

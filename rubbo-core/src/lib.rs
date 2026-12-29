@@ -13,7 +13,7 @@ pub use registry_url::RegistryUrl;
 pub use rpc::*;
 
 pub trait RubboService: Send + Sync {
-    fn to_invoker(self: Box<Self>, url: Url) -> std::sync::Arc<Box<dyn Invoker>>;
+    fn to_invoker(self: Box<Self>, url: Url) -> std::sync::Arc<dyn Invoker>;
     fn interface_name(&self) -> String;
     fn methods(&self) -> String;
     fn group(&self) -> String;
@@ -26,5 +26,5 @@ pub trait RubboReference {
     fn group() -> &'static str;
     fn version() -> &'static str;
     fn timeout() -> Option<u64>; // Timeout in milliseconds
-    fn create_stub(invoker: std::sync::Arc<Box<dyn Invoker>>) -> std::sync::Arc<Self>;
+    fn create_stub(invoker: std::sync::Arc<dyn Invoker>) -> std::sync::Arc<Self>;
 }
