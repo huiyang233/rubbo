@@ -85,25 +85,33 @@ impl Invoker for FilterChain {
 
 // --- Implementations ---
 
-pub struct AccessLogFilter;
+/// Propagates `trace_id` (and W3C `traceparent`) across RPC boundaries and Tokio task-locals,
+/// independent of access logging.
+pub struct TraceFilter;
 
 #[async_trait]
-impl Filter for AccessLogFilter {
+impl Filter for TraceFilter {
     async fn invoke(&self, invoker: Arc<dyn Invoker>, mut req: Request) -> Result<Response> {
-        let start = Instant::now();
-
-        // Ensure Trace ID exists
         let trace_id = if let Some(tid) = req.context.attachments.get("trace_id") {
             tid.clone()
+        } else if let Some(tp) = req.context.attachments.get("traceparent")
+            && let Some(parsed) = rubbo_core::context::parse_traceparent(tp)
+        {
+            parsed
         } else {
-            // Try to get from task local (propagation)
-            rubbo_core::context::TRACE_ID
-                .try_with(|tid| tid.clone())
-                .unwrap_or_else(|_| uuid::Uuid::new_v4().to_string())
+            rubbo_core::context::current_trace_id()
+                .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
         };
 
-        // Put back into context for invoker to use
-        req.context.attachments.insert("trace_id".to_string(), trace_id.clone());
+        req.context
+            .attachments
+            .insert("trace_id".to_string(), trace_id.clone());
+
+        if !req.context.attachments.contains_key("traceparent")
+            && let Some(tp) = rubbo_core::context::format_traceparent(&trace_id)
+        {
+            req.context.attachments.insert("traceparent".to_string(), tp);
+        }
 
         let span = info_span!(
             "rpc_call",
@@ -112,37 +120,44 @@ impl Filter for AccessLogFilter {
             method = %req.method_name
         );
 
-        // Scope the trace_id for downstream calls
-        rubbo_core::context::TRACE_ID
-            .scope(
-                trace_id,
-                async move {
-                    info!(
-                        "Request: service={}, method={}, args_len={}",
-                        req.service_name,
-                        req.method_name,
-                        req.args.len()
-                    );
+        rubbo_core::context::with_trace_id(
+            trace_id,
+            async move { invoker.invoke(req).await }.instrument(span),
+        )
+        .await
+    }
+}
 
-                    let res = invoker.invoke(req).await;
+/// Logs RPC request/response metadata and latency.
+/// Decoupled from `TraceFilter` so disabling access logs does not break trace propagation.
+pub struct AccessLogFilter;
 
-                    let duration = start.elapsed();
-                    match &res {
-                        Ok(resp) => {
-                            if resp.exception.is_some() {
-                                info!("Response: Error, duration={:?}", duration);
-                            } else {
-                                info!("Response: OK, duration={:?}", duration);
-                            }
-                        }
-                        Err(e) => {
-                            info!("Response: System Error {}, duration={:?}", e, duration);
-                        }
-                    }
-                    res
+#[async_trait]
+impl Filter for AccessLogFilter {
+    async fn invoke(&self, invoker: Arc<dyn Invoker>, req: Request) -> Result<Response> {
+        let start = Instant::now();
+        info!(
+            "Request: service={}, method={}, args_len={}",
+            req.service_name,
+            req.method_name,
+            req.args.len()
+        );
+
+        let res = invoker.invoke(req).await;
+
+        let duration = start.elapsed();
+        match &res {
+            Ok(resp) => {
+                if resp.exception.is_some() {
+                    info!("Response: Error, duration={:?}", duration);
+                } else {
+                    info!("Response: OK, duration={:?}", duration);
                 }
-                .instrument(span),
-            )
-            .await
+            }
+            Err(e) => {
+                info!("Response: System Error {}, duration={:?}", e, duration);
+            }
+        }
+        res
     }
 }

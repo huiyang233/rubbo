@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 trait MathService {
     async fn add(&self, a: i32, b: i32) -> Result<i32>;
     async fn ping(&self);
+    async fn echo_trace_id(&self) -> Result<String>;
 }
 
 struct MathServiceImpl;
@@ -21,12 +22,23 @@ impl MathService for MathServiceImpl {
     async fn ping(&self) {
         // unit return type works without any unsafe transmute
     }
+
+    async fn echo_trace_id(&self) -> Result<String> {
+        // Verify spawn_traced inside a provider handler also preserves trace_id
+        let tid = rubbo::context::spawn_traced(async {
+            rubbo::context::current_trace_id().unwrap_or_default()
+        })
+        .await
+        .unwrap();
+        Ok(tid)
+    }
 }
 
 #[rubbo::reference(interface_name = "com.example.MathService", version = "1.0.0", group = "e2e", timeout = 3000)]
 trait MathServiceRef {
     async fn add(&self, a: i32, b: i32) -> Result<i32>;
     async fn ping(&self);
+    async fn echo_trace_id(&self) -> Result<String>;
 }
 
 #[tokio::test]
@@ -74,6 +86,17 @@ async fn test_triple_direct_e2e_with_result_and_graceful_shutdown() {
 
     // Unit return type call
     svc.ping().await.unwrap();
+
+    // W3C traceparent -> spawn_traced -> Triple RPC -> Provider spawn_traced (even with access_log=false)
+    let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    let echoed = rubbo::context::with_traceparent(tp, async {
+        let svc = svc.clone();
+        rubbo::context::spawn_traced(async move { svc.echo_trace_id().await.unwrap() })
+            .await
+            .unwrap()
+    })
+    .await;
+    assert_eq!(echoed, "4bf92f3577b34da6a3ce929d0e0e4736");
 
     // Graceful shutdown
     let _ = shutdown_tx.send(());

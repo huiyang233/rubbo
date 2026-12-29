@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use rubbo_cluster::{
     AccessLogFilter, ActiveCountingInvoker, ClusterInvoker, ClusterStrategy, Directory, Filter,
-    FilterChain, LoadBalance, RoundRobinLoadBalance,
+    FilterChain, LoadBalance, RoundRobinLoadBalance, TraceFilter,
 };
 use rubbo_core::{
     Error, Invoker, ProtocolKind as Protocol, Request, Result, RpcProtocol, RubboReference, Url,
@@ -268,6 +268,7 @@ impl ConsumerBuilder {
                 .with_strategy(self.cluster_strategy);
 
             let mut filter_chain = FilterChain::new(Arc::new(cluster_invoker));
+            filter_chain.add_filter(Arc::new(TraceFilter));
             if self.enable_access_log {
                 filter_chain.add_filter(Arc::new(AccessLogFilter));
             }

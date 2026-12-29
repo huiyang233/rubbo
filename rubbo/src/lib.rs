@@ -3,7 +3,7 @@ mod provider;
 mod consumer;
 
 pub use rubbo_core::{
-    Error, Invoker, RegistryUrl, Result, RpcProtocol, RubboReference, RubboService, Url,
+    context, Error, Invoker, RegistryUrl, Result, RpcProtocol, RubboReference, RubboService, Url,
 };
 pub use rubbo_core::protocol::kind::ProtocolKind as Protocol;
 pub use rubbo_macro::{service, service_impl, reference};

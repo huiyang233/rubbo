@@ -315,12 +315,17 @@ impl Invoker for TripleInvoker {
             metadata.insert("tri-service-group", val);
         }
 
-        // Trace ID propagation
+        // Trace ID & W3C traceparent propagation
         if let Some(trace_id) = req.context.attachments.get("trace_id")
             && let Ok(val) = tonic::metadata::MetadataValue::try_from(trace_id.as_str())
         {
             metadata.insert("tri-trace-traceid", val.clone());
             metadata.insert("trace-id", val);
+        }
+        if let Some(traceparent) = req.context.attachments.get("traceparent")
+            && let Ok(val) = tonic::metadata::MetadataValue::try_from(traceparent.as_str())
+        {
+            metadata.insert("traceparent", val);
         }
 
         let response = grpc_client.unary(request, path, codec).await;
@@ -463,7 +468,14 @@ impl UnaryService<Bytes> for GenericUnaryService {
                     .insert("group".to_string(), group.to_string());
             }
 
-            // Extract Trace ID
+            // Extract Trace ID & W3C traceparent
+            if let Some(tp_val) = metadata.get("traceparent")
+                && let Ok(tp) = tp_val.to_str()
+            {
+                context
+                    .attachments
+                    .insert("traceparent".to_string(), tp.to_string());
+            }
             if let Some(val) = metadata
                 .get("tri-trace-traceid")
                 .or_else(|| metadata.get("trace-id"))
@@ -472,6 +484,10 @@ impl UnaryService<Bytes> for GenericUnaryService {
                 context
                     .attachments
                     .insert("trace_id".to_string(), trace_id.to_string());
+            } else if let Some(tp) = context.attachments.get("traceparent")
+                && let Some(parsed) = rubbo_core::context::parse_traceparent(tp)
+            {
+                context.attachments.insert("trace_id".to_string(), parsed);
             }
 
             let req = Request {

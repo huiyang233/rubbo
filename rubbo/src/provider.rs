@@ -8,7 +8,7 @@ use rubbo_rpc::{DubboProtocol, TripleProtocol};
 #[cfg(feature = "nacos")]
 use rubbo_registry::NacosRegistry;
 use rubbo_registry::{Registry as RegistryTrait, ZookeeperRegistry};
-use rubbo_cluster::{AccessLogFilter, Filter, FilterChain};
+use rubbo_cluster::{AccessLogFilter, Filter, FilterChain, TraceFilter};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -273,6 +273,7 @@ impl ProviderBuilder {
         });
 
         let mut filter_chain = FilterChain::new(dispatcher);
+        filter_chain.add_filter(Arc::new(TraceFilter));
         if self.enable_access_log {
             filter_chain.add_filter(Arc::new(AccessLogFilter));
         }
