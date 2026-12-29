@@ -11,9 +11,24 @@ keywords = { workspace = true }
 categories = { workspace = true }
 authors = { workspace = true }
 
+[features]
+default = ["derive"]
+derive = ["dep:rubbo-jsonb-derive"]
+bench-mimalloc = []
+
 [dependencies]
 serde = { workspace = true }
 thiserror = "1.0"
-bytes = "1.0"
-byteorder = "1.4"
-tracing = { workspace = true }
+rubbo-jsonb-derive = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+mimalloc = { version = "0.1", default-features = false }
+
+[[example]]
+name = "bench_compare"
+required-features = ["derive"]
+
+[[test]]
+name = "native_codec_test"
+required-features = ["derive"]

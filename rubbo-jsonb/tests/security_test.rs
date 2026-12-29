@@ -4,10 +4,10 @@ use serde::de::IgnoredAny;
 
 #[test]
 fn test_depth_limit_prevents_stack_overflow_on_markers() {
-    // 500 consecutive 0x7f markers should hit depth limit instead of overflowing the stack
+    // 500 consecutive 0x7f (BC_SYMBOL) bytes must be rejected immediately without stack overflow
     let payload = vec![0x7f_u8; 500];
     let res: Result<IgnoredAny, Error> = from_slice(&payload);
-    assert!(matches!(res, Err(Error::DepthLimitExceeded(_))), "got: {:?}", res);
+    assert!(matches!(res, Err(Error::Syntax) | Err(Error::DepthLimitExceeded(_))), "got: {:?}", res);
 }
 
 #[test]

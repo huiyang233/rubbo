@@ -1,0 +1,20 @@
+[package]
+name = "rubbo-jsonb-derive"
+version = { workspace = true }
+edition = { workspace = true }
+description = "Derive macros for ultra-fast zero-overhead JSONB encoding and decoding in rubbo-jsonb."
+license = { workspace = true }
+repository = { workspace = true }
+homepage = { workspace = true }
+documentation = { workspace = true }
+keywords = { workspace = true }
+categories = { workspace = true }
+authors = { workspace = true }
+
+[lib]
+proc-macro = true
+
+[dependencies]
+syn = { version = "2.0", features = ["full"] }
+quote = "1.0"
+proc-macro2 = "1.0"

@@ -7,6 +7,7 @@ members = [
     "rubbo-registry",
     "rubbo-serialization",
     "rubbo-jsonb",
+    "rubbo-jsonb-derive",
     "rubbo-cluster",
     "rubbo",
     "rubbo-examples",
@@ -50,6 +51,7 @@ rubbo-core = { path = "rubbo-core", version = "0.1.0" }
 rubbo-registry = { path = "rubbo-registry", version = "0.1.0" }
 rubbo-serialization = { path = "rubbo-serialization", version = "0.1.0" , default-features = false }
 rubbo-jsonb = { path = "rubbo-jsonb", version = "0.1.0" }
+rubbo-jsonb-derive = { path = "rubbo-jsonb-derive", version = "0.1.0" }
 rubbo-macro = { path = "rubbo-macro", version = "0.1.0" }
 rubbo-rpc = { path = "rubbo-rpc", version = "0.1.0" }
 rubbo-cluster = { path = "rubbo-cluster", version = "0.1.0" }
