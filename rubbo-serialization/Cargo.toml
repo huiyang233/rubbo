@@ -16,6 +16,7 @@ default = ["fastjson"]
 fastjson = []
 fastjson2 = ["dep:rubbo-jsonb"]
 hessian2 = ["dep:serde-hessian", "dep:hessian_rs"]
+protobuf = []
 
 [dependencies]
 rubbo-core = { workspace = true }
@@ -24,3 +25,6 @@ serde_json = { workspace = true }
 serde-hessian = { version = "0.1.0-rc1", optional = true }
 hessian_rs = { version = "0.0.4-rc3", optional = true }
 rubbo-jsonb = { workspace = true, optional = true }
+
+[dev-dependencies]
+prost = { workspace = true }

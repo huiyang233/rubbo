@@ -21,6 +21,9 @@ Rubbo is a high-performance, Rust-based RPC framework designed to be fully compa
 | **Serialization** | **FastJSON** | Default text-based JSON serialization. | `fastjson` (Default) |
 | **Serialization** | **FastJSON2** | High-performance binary JSONB format (Dubbo 3 default). | `fastjson2` |
 | **Serialization** | **Hessian2** | Standard binary serialization. | `hessian2` |
+| **Serialization** | **Protobuf** | Schema-less Serde-to-Protobuf3 binary serialization (no `.proto` required; ideal for Rust ↔ Rust Triple RPC). | `protobuf` |
+
+> **Legacy Dubbo 2 Protocol**: The `main` branch focuses exclusively on **Apache Dubbo 3 (Triple protocol)**. If you still need the deprecated **Dubbo 2** TCP protocol, please use the archived [`dubbo2`](https://github.com/huiyang233/rubbo/tree/dubbo2) branch (frozen, no further updates).
 
 ## Getting Started
 

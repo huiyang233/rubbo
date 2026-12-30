@@ -14,7 +14,7 @@ build = false
 
 [dependencies]
 rubbo-core = { workspace = true }
-rubbo-serialization = { workspace = true, features = ["hessian2"] }
+rubbo-serialization = { workspace = true, default-features = false }
 tonic = { workspace = true }
 prost = { workspace = true }
 tokio = { workspace = true }
@@ -25,11 +25,6 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 tower = { workspace = true }
 bytes = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-dashmap = "6.1.0"
-tokio-util.workspace = true
-futures.workspace = true
 
 [dev-dependencies]
 rubbo-registry = { workspace = true, features = ["nacos"] }

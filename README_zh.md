@@ -21,6 +21,9 @@ Rubbo 是一个高性能的 Rust RPC 框架，旨在与 [Dubbo 3.0](https://dubb
 | **序列化** | **FastJSON** | 默认的文本 JSON 序列化。 | `fastjson` (默认开启) |
 | **序列化** | **FastJSON2** | 高性能二进制 JSONB 格式（Dubbo 3 默认推荐）。 | `fastjson2` |
 | **序列化** | **Hessian2** | 标准二进制序列化。 | `hessian2` |
+| **序列化** | **Protobuf** | 零 `.proto` 自动映射标准 Protobuf3 二进制格式（适合 Rust ↔ Rust Triple RPC）。 | `protobuf` |
+
+> **关于旧版 Dubbo 2 协议**：`main` 分支仅维护 **Apache Dubbo 3（Triple 协议）**。如仍需兼容已停止维护的 **Dubbo 2** 协议，请切换至归档分支 [`dubbo2`](https://github.com/huiyang233/rubbo/tree/dubbo2)（该分支已冻结，不再更新）。
 
 ## 快速开始
 

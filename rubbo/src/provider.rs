@@ -4,7 +4,7 @@ use rubbo_core::{
 };
 #[cfg(feature = "nacos")]
 use rubbo_core::RegistryUrl;
-use rubbo_rpc::{DubboProtocol, TripleProtocol};
+use rubbo_rpc::TripleProtocol;
 #[cfg(feature = "nacos")]
 use rubbo_registry::NacosRegistry;
 use rubbo_registry::{Registry as RegistryTrait, ZookeeperRegistry};
@@ -64,6 +64,15 @@ fn default_serialization() -> Option<Serialize> {
     #[cfg(all(not(feature = "fastjson"), not(feature = "fastjson2"), feature = "hessian2"))]
     {
         return Some(Serialize::Hessian2);
+    }
+    #[cfg(all(
+        not(feature = "fastjson"),
+        not(feature = "fastjson2"),
+        not(feature = "hessian2"),
+        feature = "protobuf"
+    ))]
+    {
+        return Some(Serialize::Protobuf);
     }
     #[allow(unreachable_code)]
     None
@@ -291,15 +300,9 @@ impl ProviderBuilder {
                     .await
                     .map_err(|e| Error::Protocol(format!("Failed to export Triple service: {}", e)))?;
             }
-            Protocol::Dubbo => {
-                DubboProtocol
-                    .export_with_shutdown(final_invoker, shutdown_rx)
-                    .await
-                    .map_err(|e| Error::Protocol(format!("Failed to export Dubbo service: {}", e)))?;
-            }
             _ => {
                 return Err(Error::Protocol(format!(
-                    "Unsupported protocol: {:?}",
+                    "Unsupported protocol: {:?} (only Dubbo 3 Triple is supported on main; use the `dubbo2` branch for legacy Dubbo 2)",
                     protocol_kind
                 )))
             }

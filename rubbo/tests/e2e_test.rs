@@ -103,19 +103,20 @@ async fn test_triple_direct_e2e_with_result_and_graceful_shutdown() {
     server_handle.await.unwrap();
 }
 
+#[cfg(feature = "protobuf")]
 #[tokio::test]
-async fn test_dubbo_direct_e2e_concurrent_requests() {
+async fn test_triple_protobuf_direct_e2e_concurrent_requests() {
     let port = 15080;
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
 
     let server_handle = tokio::spawn(async move {
         ProviderBuilder::new()
             .service(MathServiceImpl)
-            .application("e2e-dubbo-provider")
+            .application("e2e-triple-pb-provider")
             .host("127.0.0.1")
             .port(port)
-            .protocol(Protocol::Dubbo)
-            .serialization(Serialize::Fastjson)
+            .protocol(Protocol::Triple)
+            .serialization(Serialize::Protobuf)
             .access_log(false)
             .start_with_shutdown(async {
                 let _ = shutdown_rx.await;
@@ -127,10 +128,10 @@ async fn test_dubbo_direct_e2e_concurrent_requests() {
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
 
     let consumer = ConsumerBuilder::new()
-        .application("e2e-dubbo-consumer")
+        .application("e2e-triple-pb-consumer")
         .url(&format!("127.0.0.1:{}", port), None)
-        .protocol(Protocol::Dubbo)
-        .serialization(Serialize::Fastjson)
+        .protocol(Protocol::Triple)
+        .serialization(Serialize::Protobuf)
         .access_log(false)
         .reference::<dyn MathServiceRef>()
         .build()
@@ -139,7 +140,7 @@ async fn test_dubbo_direct_e2e_concurrent_requests() {
 
     let svc = consumer.get_reference::<dyn MathServiceRef>().unwrap();
 
-    // Fire 20 concurrent calls on the multiplexed Dubbo TCP connection
+    // Fire 20 concurrent calls over Triple HTTP/2 with schema-less Protobuf3 serialization
     let mut handles = Vec::new();
     for i in 0..20 {
         let svc = svc.clone();

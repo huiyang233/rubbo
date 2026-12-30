@@ -16,6 +16,7 @@ default = ["fastjson", "nacos"]
 fastjson = ["rubbo-serialization/fastjson"]
 fastjson2 = ["rubbo-serialization/fastjson2"]
 hessian2 = ["rubbo-serialization/hessian2"]
+protobuf = ["rubbo-serialization/protobuf"]
 nacos = ["rubbo-registry/nacos"]
 
 [dependencies]

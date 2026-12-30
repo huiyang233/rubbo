@@ -90,7 +90,7 @@ impl RpcProtocol for TripleProtocol {
 
         let listener = TcpListener::bind(addr)
             .await
-            .map_err(|e| Error::Io(e))?;
+            .map_err(Error::Io)?;
         let conn_semaphore = Arc::new(Semaphore::new(max_conns));
 
         tokio::spawn(async move {
