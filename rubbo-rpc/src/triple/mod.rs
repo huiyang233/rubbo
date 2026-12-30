@@ -93,6 +93,22 @@ impl RpcProtocol for TripleProtocol {
             .map_err(Error::Io)?;
         let conn_semaphore = Arc::new(Semaphore::new(max_conns));
 
+        // Pre-parse provider serialization whitelist once at startup (zero-alloc on hot path).
+        let mut allowed_list: Vec<String> = Vec::new();
+        if let Some(pref) = url.get_param("prefer.serialization") {
+            for s in pref.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if !allowed_list.iter().any(|x| x == s) {
+                    allowed_list.push(s.to_string());
+                }
+            }
+        }
+        if let Some(primary) = url.get_param("serialization").map(|s| s.trim()).filter(|s| !s.is_empty())
+            && !allowed_list.iter().any(|x| x == primary)
+        {
+            allowed_list.push(primary.to_string());
+        }
+        let allowed_serializations = Arc::new(allowed_list);
+
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -115,6 +131,7 @@ impl RpcProtocol for TripleProtocol {
                                 let io = TokioIo::new(stream);
                                 let service = TripleServer {
                                     invoker: invoker.clone(),
+                                    allowed_serializations: allowed_serializations.clone(),
                                 };
 
                                 tokio::spawn(async move {
@@ -366,6 +383,7 @@ impl Invoker for TripleInvoker {
 #[derive(Clone)]
 struct TripleServer {
     invoker: Arc<dyn Invoker>,
+    allowed_serializations: Arc<Vec<String>>,
 }
 
 impl Service<http::Request<hyper::body::Incoming>> for TripleServer {
@@ -380,6 +398,7 @@ impl Service<http::Request<hyper::body::Incoming>> for TripleServer {
 
     fn call(&mut self, req: http::Request<hyper::body::Incoming>) -> Self::Future {
         let invoker = self.invoker.clone();
+        let allowed_serializations = self.allowed_serializations.clone();
         Box::pin(async move {
             let path = req.uri().path();
             let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
@@ -393,6 +412,7 @@ impl Service<http::Request<hyper::body::Incoming>> for TripleServer {
 
             let handler = GenericUnaryService {
                 invoker,
+                allowed_serializations,
                 service_name: parts[0].to_string(),
                 method_name: parts[1].to_string(),
             };
@@ -406,6 +426,7 @@ impl Service<http::Request<hyper::body::Incoming>> for TripleServer {
 
 struct GenericUnaryService {
     invoker: Arc<dyn Invoker>,
+    allowed_serializations: Arc<Vec<String>>,
     service_name: String,
     method_name: String,
 }
@@ -418,6 +439,7 @@ impl UnaryService<Bytes> for GenericUnaryService {
 
     fn call(&mut self, request: tonic::Request<Bytes>) -> Self::Future {
         let invoker = self.invoker.clone();
+        let allowed_serializations = self.allowed_serializations.clone();
         let service_name = self.service_name.clone();
         let method_name = self.method_name.clone();
 
@@ -427,6 +449,16 @@ impl UnaryService<Bytes> for GenericUnaryService {
         Box::pin(async move {
             let wrapper = TripleRequestWrapper::decode(req_bytes)
                 .map_err(|e| Status::internal(format!("Decode wrapper error: {}", e)))?;
+
+            if !allowed_serializations.is_empty()
+                && !allowed_serializations.iter().any(|s| s == &wrapper.serialize_type)
+            {
+                return Err(Status::invalid_argument(format!(
+                    "Serialization '{}' is not allowed by provider (allowed: {})",
+                    wrapper.serialize_type,
+                    allowed_serializations.join(", ")
+                )));
+            }
 
             let args = if wrapper.serialize_type == "fastjson"
                 || wrapper.serialize_type == "fastjson2"

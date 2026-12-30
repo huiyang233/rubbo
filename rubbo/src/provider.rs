@@ -20,12 +20,23 @@ struct DispatcherInvoker {
     exact_invokers: HashMap<String, Arc<dyn Invoker>>,
     /// Fallback index keyed by `"interface"` when group/version are omitted
     interface_invokers: HashMap<String, Arc<dyn Invoker>>,
+    allowed_serializations: Vec<&'static str>,
     url: Url,
 }
 
 #[async_trait::async_trait]
 impl Invoker for DispatcherInvoker {
     async fn invoke(&self, req: rubbo_core::Request) -> rubbo_core::Result<rubbo_core::Response> {
+        if let Some(req_ser) = req.context.attachments.get("serialization")
+            && !self.allowed_serializations.iter().any(|s| s == req_ser)
+        {
+            return Ok(rubbo_core::Response::error(format!(
+                "Serialization '{}' is not allowed by provider (allowed: {})",
+                req_ser,
+                self.allowed_serializations.join(", ")
+            )));
+        }
+
         let group = req
             .context
             .attachments
@@ -52,32 +63,6 @@ impl Invoker for DispatcherInvoker {
     }
 }
 
-fn default_serialization() -> Option<Serialize> {
-    #[cfg(feature = "fastjson")]
-    {
-        return Some(Serialize::Fastjson);
-    }
-    #[cfg(all(not(feature = "fastjson"), feature = "fastjson2"))]
-    {
-        return Some(Serialize::Fastjson2);
-    }
-    #[cfg(all(not(feature = "fastjson"), not(feature = "fastjson2"), feature = "hessian2"))]
-    {
-        return Some(Serialize::Hessian2);
-    }
-    #[cfg(all(
-        not(feature = "fastjson"),
-        not(feature = "fastjson2"),
-        not(feature = "hessian2"),
-        feature = "protobuf"
-    ))]
-    {
-        return Some(Serialize::Protobuf);
-    }
-    #[allow(unreachable_code)]
-    None
-}
-
 #[cfg(feature = "nacos")]
 fn parse_nacos_url(addr: &str) -> Result<RegistryUrl> {
     let has_scheme = addr.split_once("://").is_some_and(|(scheme, _)| {
@@ -99,6 +84,7 @@ pub struct ProviderBuilder {
     registry_config: Option<Registry>,
     protocol: Option<Protocol>,
     serialization: Option<Serialize>,
+    prefer_serializations: Vec<Serialize>,
     bind_host: Option<String>,
     bind_port: Option<u16>,
     max_connections: Option<usize>,
@@ -120,6 +106,7 @@ impl ProviderBuilder {
             registry_config: None,
             protocol: None,
             serialization: None,
+            prefer_serializations: Vec::new(),
             bind_host: None,
             bind_port: None,
             max_connections: None,
@@ -155,6 +142,16 @@ impl ProviderBuilder {
 
     pub fn serialization(mut self, serialization: Serialize) -> Self {
         self.serialization = Some(serialization);
+        self
+    }
+
+    /// Configure an ordered list of allowed serializations (Dubbo 3 `prefer.serialization`).
+    /// The list serves both as the negotiation priority order and the strict runtime whitelist.
+    pub fn prefer_serialization<I>(mut self, serializations: I) -> Self
+    where
+        I: IntoIterator<Item = Serialize>,
+    {
+        self.prefer_serializations = serializations.into_iter().collect();
         self
     }
 
@@ -223,10 +220,33 @@ impl ProviderBuilder {
         }
         base_url.add_param("side", "provider");
 
-        let ser = self.serialization.or_else(default_serialization).ok_or_else(|| {
-            Error::Serialization("No serialization feature enabled".to_string())
-        })?;
-        let ser_name = ser.as_str();
+        // Build explicit serialization whitelist (must be explicitly configured; never inferred from Cargo features).
+        let mut allowed_serializations: Vec<&'static str> = Vec::new();
+        for ser in &self.prefer_serializations {
+            let name = ser.as_str();
+            if !allowed_serializations.contains(&name) {
+                allowed_serializations.push(name);
+            }
+        }
+        if let Some(ser) = self.serialization {
+            let name = ser.as_str();
+            if !allowed_serializations.contains(&name) {
+                allowed_serializations.push(name);
+            }
+        }
+        if allowed_serializations.is_empty() {
+            return Err(Error::InvalidArgument(
+                "Provider serialization must be explicitly configured via .serialization(...) or .prefer_serialization(...)".to_string(),
+            ));
+        }
+
+        let primary_ser = self
+            .serialization
+            .map(|s| s.as_str())
+            .unwrap_or(allowed_serializations[0]);
+        let prefer_ser_csv = allowed_serializations.join(",");
+        base_url.add_param("serialization", primary_ser);
+        base_url.add_param("prefer.serialization", &prefer_ser_csv);
 
         let mut exact_invokers = HashMap::new();
         let mut interface_invokers = HashMap::new();
@@ -263,8 +283,8 @@ impl ProviderBuilder {
             service_url.add_param("service-name-mapping", "true");
             service_url.add_param("side", "provider");
             service_url.add_param("pid", &std::process::id().to_string());
-            service_url.add_param("serialization", ser_name);
-            service_url.add_param("prefer.serialization", ser_name);
+            service_url.add_param("serialization", primary_ser);
+            service_url.add_param("prefer.serialization", &prefer_ser_csv);
 
             let invoker = service.to_invoker(service_url.clone());
             let exact_key = format!("{}:{}:{}", interface_name, group, version);
@@ -278,6 +298,7 @@ impl ProviderBuilder {
         let dispatcher: Arc<dyn Invoker> = Arc::new(DispatcherInvoker {
             exact_invokers,
             interface_invokers,
+            allowed_serializations,
             url: base_url.clone(),
         });
 

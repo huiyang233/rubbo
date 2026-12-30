@@ -58,11 +58,43 @@ fn parse_direct_host_port(direct_url: &str, default_port: u16) -> Result<(String
     Ok((host, port))
 }
 
+/// Negotiate a compatible serialization between a provider URL and the client's explicitly
+/// configured serializations, following Dubbo 3 `prefer.serialization` priority order.
+/// Returns `None` if there is no intersection.
+pub(crate) fn negotiate_serialization(
+    provider_url: &Url,
+    client_allowed: &[String],
+) -> Option<String> {
+    let mut provider_list: Vec<&str> = Vec::new();
+    if let Some(pref) = provider_url.get_param("prefer.serialization") {
+        for s in pref.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            if !provider_list.contains(&s) {
+                provider_list.push(s);
+            }
+        }
+    }
+    if let Some(primary) = provider_url
+        .get_param("serialization")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        && !provider_list.contains(&primary)
+    {
+        provider_list.push(primary);
+    }
+
+    for prov_ser in provider_list {
+        if client_allowed.iter().any(|c| c == prov_ser) {
+            return Some(prov_ser.to_string());
+        }
+    }
+    None
+}
+
 pub struct ConsumerBuilder {
     application_name: Option<String>,
     registry_config: Option<Registry>,
     direct_url: Option<String>,
-    serialization: Option<String>,
+    serializations: Vec<String>,
     protocol: Option<Protocol>,
     load_balance: Option<Arc<dyn LoadBalance>>,
     cluster_strategy: ClusterStrategy,
@@ -83,7 +115,7 @@ impl ConsumerBuilder {
             application_name: None,
             registry_config: None,
             direct_url: None,
-            serialization: None,
+            serializations: Vec::new(),
             protocol: None,
             load_balance: None,
             cluster_strategy: ClusterStrategy::default(),
@@ -106,13 +138,33 @@ impl ConsumerBuilder {
     pub fn url(mut self, url: &str, serialization: Option<&str>) -> Self {
         self.direct_url = Some(url.to_string());
         if let Some(s) = serialization {
-            self.serialization = Some(s.to_string());
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && !self.serializations.iter().any(|x| x == trimmed) {
+                self.serializations.push(trimmed.to_string());
+            }
         }
         self
     }
 
     pub fn serialization(mut self, serialization: Serialize) -> Self {
-        self.serialization = Some(serialization.as_str().to_string());
+        let name = serialization.as_str().to_string();
+        if !self.serializations.contains(&name) {
+            self.serializations.push(name);
+        }
+        self
+    }
+
+    /// Configure an ordered list of serializations the consumer is allowed to negotiate with providers.
+    pub fn prefer_serialization<I>(mut self, serializations: I) -> Self
+    where
+        I: IntoIterator<Item = Serialize>,
+    {
+        for ser in serializations {
+            let name = ser.as_str().to_string();
+            if !self.serializations.contains(&name) {
+                self.serializations.push(name);
+            }
+        }
         self
     }
 
@@ -152,6 +204,20 @@ impl ConsumerBuilder {
     }
 
     pub async fn build(self) -> Result<Consumer> {
+        if self.serializations.is_empty() {
+            return Err(Error::InvalidArgument(
+                "Consumer serialization must be explicitly configured via .serialization(...) or .prefer_serialization(...)".to_string(),
+            ));
+        }
+        for ser in &self.serializations {
+            if !rubbo_serialization::is_supported(ser) {
+                return Err(Error::Serialization(format!(
+                    "Configured serialization '{}' is not enabled in rubbo-serialization features",
+                    ser
+                )));
+            }
+        }
+
         let registry: Option<Arc<dyn RegistryTrait>> = match &self.registry_config {
             #[cfg(feature = "nacos")]
             Some(Registry::Nacos(addr)) => {
@@ -186,9 +252,8 @@ impl ConsumerBuilder {
             url.add_param("version", &meta.version);
             url.add_param("side", "consumer");
             url.add_param("application", &application_name);
-            if let Some(ser) = &self.serialization {
-                url.add_param("serialization", ser);
-            }
+            url.add_param("serialization", &self.serializations[0]);
+            url.add_param("prefer.serialization", &self.serializations.join(","));
 
             let directory: Arc<dyn Directory> = if let Some(direct_url) = &self.direct_url {
                 let default_port = match protocol_kind {
@@ -221,16 +286,20 @@ impl ConsumerBuilder {
                     url: provider_url,
                 })
             } else if let Some(reg) = &registry {
-                let directory =
-                    RegistryDirectory::new(url.clone(), reg.clone(), protocol_kind.clone()).await?;
+                let directory = RegistryDirectory::new(
+                    url.clone(),
+                    reg.clone(),
+                    protocol_kind.clone(),
+                    self.serializations.clone(),
+                )
+                .await?;
 
                 let start = std::time::Instant::now();
                 loop {
                     let list = directory.list_snapshot();
                     if !list.is_empty() {
-                        debug!("Found {} providers for {}", list.len(), meta.interface_name);
-                        if self.serialization.is_none()
-                            && let Some(invoker) = list.first()
+                        debug!("Found {} compatible providers for {}", list.len(), meta.interface_name);
+                        if let Some(invoker) = list.first()
                             && let Some(s) = invoker.url().get_param("serialization")
                         {
                             url.add_param("serialization", s);
@@ -239,8 +308,9 @@ impl ConsumerBuilder {
                     }
                     if start.elapsed() > std::time::Duration::from_secs(5) {
                         warn!(
-                            "Timeout waiting for providers for {}. Proceeding with empty directory.",
-                            meta.interface_name
+                            "Timeout waiting for compatible providers for {} (client serializations: {:?}). Proceeding with empty directory.",
+                            meta.interface_name,
+                            self.serializations
                         );
                         break;
                     }
@@ -334,6 +404,7 @@ struct RegistryDirectory {
     /// Lock-free atomic snapshot of active provider invokers
     invokers: Arc<ArcSwap<Vec<Arc<dyn Invoker>>>>,
     protocol: Protocol,
+    client_serializations: Vec<String>,
     cancel_tx: watch::Sender<bool>,
 }
 
@@ -344,7 +415,12 @@ impl Drop for RegistryDirectory {
 }
 
 impl RegistryDirectory {
-    async fn new(url: Url, registry: Arc<dyn RegistryTrait>, protocol: Protocol) -> Result<Self> {
+    async fn new(
+        url: Url,
+        registry: Arc<dyn RegistryTrait>,
+        protocol: Protocol,
+        client_serializations: Vec<String>,
+    ) -> Result<Self> {
         let invokers = Arc::new(ArcSwap::from_pointee(Vec::new()));
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let dir = Self {
@@ -352,6 +428,7 @@ impl RegistryDirectory {
             registry: registry.clone(),
             invokers: invokers.clone(),
             protocol,
+            client_serializations,
             cancel_tx,
         };
 
@@ -364,6 +441,7 @@ impl RegistryDirectory {
         let invokers_store = self.invokers.clone();
         let protocol = self.protocol.clone();
         let service_name = self.url.path.clone();
+        let client_serializations = self.client_serializations.clone();
 
         tokio::spawn(async move {
             loop {
@@ -380,8 +458,21 @@ impl RegistryDirectory {
                             break;
                         };
                         match event {
-                            InstanceChange::Upsert { url: provider_url } => {
+                            InstanceChange::Upsert { url: mut provider_url } => {
                                 debug!("Provider update for {}: {}", service_name, provider_url);
+
+                                let Some(chosen_ser) = negotiate_serialization(&provider_url, &client_serializations) else {
+                                    warn!(
+                                        "Skipping incompatible provider {} for {}: no common serialization (provider prefer={:?}, primary={:?}; client={:?})",
+                                        provider_url,
+                                        service_name,
+                                        provider_url.get_param("prefer.serialization"),
+                                        provider_url.get_param("serialization"),
+                                        client_serializations
+                                    );
+                                    continue;
+                                };
+                                provider_url.add_param("serialization", &chosen_ser);
 
                                 let raw_invoker: Option<Arc<dyn Invoker>> = match protocol {
                                     Protocol::Triple => match TripleProtocol.refer(provider_url.clone()).await {
@@ -396,10 +487,10 @@ impl RegistryDirectory {
 
                                 if let Some(raw) = raw_invoker {
                                     let invoker: Arc<dyn Invoker> = Arc::new(ActiveCountingInvoker::new(raw));
-                                    let target_str = provider_url.to_string();
+                                    let host_port = (provider_url.host.clone(), provider_url.port);
                                     invokers_store.rcu(|current| {
                                         let mut next = (**current).clone();
-                                        next.retain(|i| i.url().to_string() != target_str);
+                                        next.retain(|i| (i.url().host.clone(), i.url().port) != host_port);
                                         next.push(invoker.clone());
                                         next
                                     });
@@ -407,10 +498,10 @@ impl RegistryDirectory {
                             }
                             InstanceChange::Remove { url: provider_url } => {
                                 debug!("Provider removed for {}: {}", service_name, provider_url);
-                                let target_str = provider_url.to_string();
+                                let host_port = (provider_url.host.clone(), provider_url.port);
                                 invokers_store.rcu(|current| {
                                     let mut next = (**current).clone();
-                                    next.retain(|i| i.url().to_string() != target_str);
+                                    next.retain(|i| (i.url().host.clone(), i.url().port) != host_port);
                                     next
                                 });
                             }
@@ -435,5 +526,35 @@ impl Directory for RegistryDirectory {
 
     fn url(&self) -> &Url {
         &self.url
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_negotiate_serialization_follows_provider_preference() {
+        let mut provider = Url::new("tri", "127.0.0.1", 5051);
+        provider.add_param("serialization", "fastjson2");
+        provider.add_param("prefer.serialization", "fastjson2,protobuf");
+
+        // Both support both -> provider's preference order wins (fastjson2)
+        let client_both = vec!["protobuf".to_string(), "fastjson2".to_string()];
+        assert_eq!(
+            negotiate_serialization(&provider, &client_both).as_deref(),
+            Some("fastjson2")
+        );
+
+        // Client only configured protobuf -> intersection is protobuf
+        let client_pb = vec!["protobuf".to_string()];
+        assert_eq!(
+            negotiate_serialization(&provider, &client_pb).as_deref(),
+            Some("protobuf")
+        );
+
+        // Client only configured fastjson -> no intersection -> None!
+        let client_json = vec!["fastjson".to_string()];
+        assert_eq!(negotiate_serialization(&provider, &client_json), None);
     }
 }

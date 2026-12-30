@@ -1,8 +1,7 @@
-use rubbo::ConsumerBuilder;
+use rubbo::{ConsumerBuilder, Registry, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::Instant;
-use rubbo::Registry;
 
 #[rubbo::reference(interface_name = "com.example.BenchmarkService", version = "1.0.0", group = "benchmark", timeout = 3000)]
 trait BenchmarkService: Send + Sync {
@@ -22,6 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let consumer = ConsumerBuilder::new()
         .application("benchmark-consumer")
         .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
+        .serialization(Serialize::Fastjson2)
         .reference::<dyn BenchmarkService>()
         .build()
         .await?;

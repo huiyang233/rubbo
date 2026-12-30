@@ -1,4 +1,4 @@
-use rubbo::{ConsumerBuilder, Registry};
+use rubbo::{ConsumerBuilder, Registry, Serialize as RubboSerialize};
 use serde::{Serialize, Deserialize};
 
 
@@ -24,6 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let consumer = ConsumerBuilder::new()
         .application("rubbo-consumer-example")
         .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
+        .serialization(RubboSerialize::Fastjson2)
         .reference::<dyn HelloService>()
         .build()
         .await?;

@@ -1,4 +1,4 @@
-use rubbo::{ConsumerBuilder, Registry};
+use rubbo::{ConsumerBuilder, Registry, Serialize};
 
 #[rubbo::reference(interface_name = "com.example.HelloService", version = "1.0.0", group = "test_group")]
 trait HelloService {
@@ -12,6 +12,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let consumer = ConsumerBuilder::new()
         .application("rubbo-chain-consumer")
         .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
+        .serialization(Serialize::Fastjson)
         .reference::<dyn HelloService>()
         .build()
         .await?;

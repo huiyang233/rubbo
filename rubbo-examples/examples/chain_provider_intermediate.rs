@@ -36,6 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let consumer = ConsumerBuilder::new()
         .application("rubbo-intermediate-provider")
         .registry(Registry::Nacos("nacos://127.0.0.1:8848".to_string()))
+        .serialization(Serialize::Fastjson)
         .reference::<dyn NextService>()
         .build()
         .await?;
