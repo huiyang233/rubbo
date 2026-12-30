@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -20,6 +20,7 @@ use super::codec::{
 
 const DEFAULT_MAX_CONNECTIONS: usize = 4096;
 const DEFAULT_MAX_INFLIGHT_PER_CONN: usize = 256;
+const DEFAULT_CLIENT_POOL_SIZE: usize = 4;
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 5;
 
 const SERIALIZATION_FASTJSON: u8 = 0x06;
@@ -629,7 +630,8 @@ fn fail_all_pending(
 pub struct DubboClient {
     addr: String,
     serialization: String,
-    conn: Arc<RwLock<Option<Arc<DubboConnection>>>>,
+    pool: Arc<Vec<RwLock<Option<Arc<DubboConnection>>>>>,
+    rr: Arc<AtomicUsize>,
 }
 
 impl DubboClient {
@@ -639,18 +641,38 @@ impl DubboClient {
         } else {
             format!("{}:{}", url.host, url.port)
         };
+        let pool_size = url
+            .get_param("connections")
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n > 0 && n <= 64)
+            .unwrap_or(DEFAULT_CLIENT_POOL_SIZE);
+
+        let mut slots = Vec::with_capacity(pool_size);
+        for _ in 0..pool_size {
+            slots.push(RwLock::new(None));
+        }
+
         let client = Self {
             addr,
             serialization,
-            conn: Arc::new(RwLock::new(None)),
+            pool: Arc::new(slots),
+            rr: Arc::new(AtomicUsize::new(0)),
         };
-        let _ = client.get_or_connect().await?;
+        // Eagerly establish slot 0 so connection errors surface at connect time;
+        // remaining pool slots connect lazily on demand.
+        let _ = client.get_or_connect_slot(0).await?;
         Ok(client)
     }
 
     async fn get_or_connect(&self) -> Result<Arc<DubboConnection>> {
+        let idx = self.rr.fetch_add(1, Ordering::Relaxed) % self.pool.len();
+        self.get_or_connect_slot(idx).await
+    }
+
+    async fn get_or_connect_slot(&self, idx: usize) -> Result<Arc<DubboConnection>> {
+        let slot = &self.pool[idx];
         {
-            let guard = self.conn.read().await;
+            let guard = slot.read().await;
             if let Some(c) = guard.as_ref()
                 && c.is_alive()
             {
@@ -658,7 +680,7 @@ impl DubboClient {
             }
         }
 
-        let mut guard = self.conn.write().await;
+        let mut guard = slot.write().await;
         if let Some(c) = guard.as_ref()
             && c.is_alive()
         {
@@ -798,13 +820,42 @@ impl DubboClient {
             }
         };
 
+        let is_oneway = req
+            .context
+            .attachments
+            .get("return")
+            .is_some_and(|v| v.eq_ignore_ascii_case("false"))
+            || url
+                .get_param(&format!("{}.return", req.method_name))
+                .is_some_and(|v| v.eq_ignore_ascii_case("false"));
+
+        let flag = if is_oneway {
+            FLAG_REQUEST | (ser_id & SERIALIZATION_MASK)
+        } else {
+            FLAG_REQUEST | FLAG_TWOWAY | (ser_id & SERIALIZATION_MASK)
+        };
+
         let header = Header {
-            flag: FLAG_REQUEST | FLAG_TWOWAY | (ser_id & SERIALIZATION_MASK),
+            flag,
             status: 0,
             request_id: req_id,
             data_len: body.len() as u32,
             ..Header::default()
         };
+
+        if is_oneway {
+            conn.tx.send((header, body)).await.map_err(|_| {
+                Error::Io(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "Dubbo connection send channel closed",
+                ))
+            })?;
+            return Ok(Response {
+                value: None,
+                exception: None,
+                context: RpcContext::default(),
+            });
+        }
 
         let (resp_tx, resp_rx) = oneshot::channel();
         conn.pending.insert(req_id, resp_tx);
