@@ -4,7 +4,7 @@ use rubbo_core::{
 };
 #[cfg(feature = "nacos")]
 use rubbo_core::RegistryUrl;
-use rubbo_rpc::TripleProtocol;
+use rubbo_rpc::{DubboProtocol, TripleProtocol};
 #[cfg(feature = "nacos")]
 use rubbo_registry::NacosRegistry;
 use rubbo_registry::{Registry as RegistryTrait, ZookeeperRegistry};
@@ -208,7 +208,11 @@ impl ProviderBuilder {
                     .map(|ip| ip.to_string())
                     .unwrap_or_else(|_| "127.0.0.1".to_string())
             });
-        let port = self.bind_port.unwrap_or(5051);
+        let default_port = match protocol_kind {
+            Protocol::Dubbo => 20880,
+            _ => 5051,
+        };
+        let port = self.bind_port.unwrap_or(default_port);
 
         let mut base_url = Url::new(protocol_kind.to_string().as_str(), &host, port);
 
@@ -237,6 +241,11 @@ impl ProviderBuilder {
         if allowed_serializations.is_empty() {
             return Err(Error::InvalidArgument(
                 "Provider serialization must be explicitly configured via .serialization(...) or .prefer_serialization(...)".to_string(),
+            ));
+        }
+        if protocol_kind == Protocol::Dubbo && allowed_serializations.contains(&"protobuf") {
+            return Err(Error::InvalidArgument(
+                "Protobuf serialization is only supported with Protocol::Triple, not Protocol::Dubbo".to_string(),
             ));
         }
 
@@ -321,9 +330,15 @@ impl ProviderBuilder {
                     .await
                     .map_err(|e| Error::Protocol(format!("Failed to export Triple service: {}", e)))?;
             }
+            Protocol::Dubbo => {
+                DubboProtocol
+                    .export_with_shutdown(final_invoker, shutdown_rx)
+                    .await
+                    .map_err(|e| Error::Protocol(format!("Failed to export Dubbo service: {}", e)))?;
+            }
             _ => {
                 return Err(Error::Protocol(format!(
-                    "Unsupported protocol: {:?} (only Dubbo 3 Triple is supported on main; use the `dubbo2` branch for legacy Dubbo 2)",
+                    "Unsupported protocol: {:?}",
                     protocol_kind
                 )))
             }

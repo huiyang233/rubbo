@@ -14,7 +14,7 @@ use rubbo_core::RegistryUrl;
 #[cfg(feature = "nacos")]
 use rubbo_registry::NacosRegistry;
 use rubbo_registry::{InstanceChange, Registry as RegistryTrait, ZookeeperRegistry};
-use rubbo_rpc::TripleProtocol;
+use rubbo_rpc::{DubboProtocol, TripleProtocol};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::watch;
@@ -243,6 +243,11 @@ impl ConsumerBuilder {
             .clone()
             .unwrap_or_else(|| "rubbo-consumer".to_string());
         let protocol_kind = self.protocol.unwrap_or(Protocol::Triple);
+        if protocol_kind == Protocol::Dubbo && self.serializations.iter().any(|s| s == "protobuf") {
+            return Err(Error::InvalidArgument(
+                "Protobuf serialization is only supported with Protocol::Triple, not Protocol::Dubbo".to_string(),
+            ));
+        }
 
         for meta in self.references {
             let mut url = Url::new(protocol_kind.to_string().as_str(), "0.0.0.0", 0);
@@ -258,6 +263,7 @@ impl ConsumerBuilder {
             let directory: Arc<dyn Directory> = if let Some(direct_url) = &self.direct_url {
                 let default_port = match protocol_kind {
                     Protocol::Triple => 5051,
+                    Protocol::Dubbo => 20880,
                     _ => 5051,
                 };
                 let (host, port) = parse_direct_host_port(direct_url, default_port)?;
@@ -272,9 +278,13 @@ impl ConsumerBuilder {
                         .refer(provider_url.clone())
                         .await
                         .map_err(|e| Error::Protocol(format!("Triple refer error: {}", e)))?,
+                    Protocol::Dubbo => DubboProtocol
+                        .refer(provider_url.clone())
+                        .await
+                        .map_err(|e| Error::Protocol(format!("Dubbo refer error: {}", e)))?,
                     _ => {
                         return Err(Error::Protocol(format!(
-                            "Unsupported protocol for direct connection: {:?} (only Dubbo 3 Triple is supported)",
+                            "Unsupported protocol for direct connection: {:?}",
                             protocol_kind
                         )))
                     }
@@ -479,6 +489,13 @@ impl RegistryDirectory {
                                         Ok(inv) => Some(inv),
                                         Err(e) => {
                                             warn!("Failed to create Triple invoker: {}", e);
+                                            None
+                                        }
+                                    },
+                                    Protocol::Dubbo => match DubboProtocol.refer(provider_url.clone()).await {
+                                        Ok(inv) => Some(inv),
+                                        Err(e) => {
+                                            warn!("Failed to create Dubbo invoker: {}", e);
                                             None
                                         }
                                     },

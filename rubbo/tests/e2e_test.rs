@@ -271,3 +271,64 @@ async fn test_provider_multi_serialization_whitelist_allows_configured_and_rejec
     let _ = shutdown_tx.send(());
     server_handle.await.unwrap();
 }
+
+#[cfg(feature = "fastjson2")]
+#[tokio::test]
+async fn test_dubbo_protocol_fastjson2_e2e_and_protobuf_rejected() {
+    let port = 20891;
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+
+    // Protocol::Dubbo + Protobuf must be rejected at startup
+    #[cfg(feature = "protobuf")]
+    {
+        let err = ProviderBuilder::new()
+            .service(MathServiceImpl)
+            .protocol(rubbo::Protocol::Dubbo)
+            .serialization(Serialize::Protobuf)
+            .start_with_shutdown(async {})
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Protocol::Triple"),
+            "expected Triple-only error for Protobuf on Dubbo protocol, got: {}",
+            err
+        );
+    }
+
+    let server_handle = tokio::spawn(async move {
+        ProviderBuilder::new()
+            .service(MathServiceImpl)
+            .application("dubbo2-fj2-provider")
+            .protocol(rubbo::Protocol::Dubbo)
+            .serialization(Serialize::Fastjson2)
+            .host("127.0.0.1")
+            .port(port)
+            .access_log(false)
+            .start_with_shutdown(async {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+    let consumer = ConsumerBuilder::new()
+        .application("dubbo2-fj2-consumer")
+        .protocol(rubbo::Protocol::Dubbo)
+        .url(&format!("127.0.0.1:{}", port), None)
+        .serialization(Serialize::Fastjson2)
+        .access_log(false)
+        .reference::<dyn MathServiceRef>()
+        .build()
+        .await
+        .unwrap();
+
+    let math = consumer.get_reference::<dyn MathServiceRef>().unwrap();
+    assert_eq!(math.add(19, 23).await.unwrap(), 42);
+    let neg_err = math.add(-10, 55).await.unwrap_err();
+    assert!(neg_err.to_string().contains("negative inputs not allowed"));
+
+    let _ = shutdown_tx.send(());
+    server_handle.await.unwrap();
+}
